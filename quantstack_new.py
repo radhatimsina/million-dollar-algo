@@ -1,5 +1,7 @@
 import json
 import os
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import dash
 from dash import dcc, html, Input, Output, State, ALL, callback_context, no_update
 import plotly.graph_objects as go
@@ -50,11 +52,26 @@ def save_settings(data):
 _saved_settings = load_settings()
 _saved_tickers  = _saved_settings.get("tickers", "AAPL,MSFT,AMZN")
 
-app = dash.Dash(__name__, suppress_callback_exceptions=True)
+app = dash.Dash(__name__, suppress_callback_exceptions=True, serve_locally=False)
 app.title = "Million Dollar Algo"
 server = app.server  # for gunicorn / Railway
 
-_scan_cache = {}   # ticker -> full result dict (includes DataFrame)
+_scan_cache   = {}   # ticker -> full result dict (includes DataFrame)
+_ticker_cache = {}   # (ticker, period) -> (result, timestamp)
+_news_cache   = {}   # key -> (data, timestamp)
+_TICKER_TTL   = 300  # 5 min — reuse yfinance data if same ticker scanned recently
+_NEWS_TTL     = 600  # 10 min — CNBC/SA don't change every second
+
+
+def _cached(store, key, ttl, fn):
+    """Simple TTL cache: return stored value if fresh, else call fn() and store."""
+    now = time.time()
+    if key in store and now - store[key][1] < ttl:
+        return store[key][0]
+    result = fn()
+    store[key] = (result, now)
+    return result
+
 
 # ── Discover scan modes ───────────────────────────────────────────────────────
 
@@ -195,9 +212,9 @@ def hmm_regime(data):
         X = StandardScaler().fit_transform(
             df_clean[['Return','Volatility','Volume_Change']])
         best_score, best_model, best_states = -np.inf, None, None
-        for seed in range(5):
+        for seed in range(3):
             m = GaussianHMM(n_components=2, covariance_type="tied",
-                            n_iter=1000, random_state=seed)
+                            n_iter=150, random_state=seed)
             try:
                 m.fit(X); s = m.score(X)
                 if s > best_score:
@@ -331,7 +348,7 @@ def get_finviz_quote(ticker):
         return {}, []
 
 
-def get_cnbc_news(limit=6):
+def _fetch_cnbc_news(limit=6):
     try:
         feed = feedparser.parse('https://www.cnbc.com/id/100003114/device/rss/rss.html')
         return [{'title': e.get('title', ''), 'link': e.get('link', ''),
@@ -340,7 +357,11 @@ def get_cnbc_news(limit=6):
         return []
 
 
-def get_seeking_alpha_news(ticker, limit=5):
+def get_cnbc_news(limit=6):
+    return _cached(_news_cache, f"cnbc_{limit}", _NEWS_TTL, lambda: _fetch_cnbc_news(limit))
+
+
+def _fetch_seeking_alpha_news(ticker, limit=5):
     if not SEEKING_ALPHA_API_KEY:
         return []
     try:
@@ -364,6 +385,11 @@ def get_seeking_alpha_news(ticker, limit=5):
         return news
     except Exception:
         return []
+
+
+def get_seeking_alpha_news(ticker, limit=5):
+    return _cached(_news_cache, f"sa_{ticker}_{limit}", _NEWS_TTL,
+                   lambda: _fetch_seeking_alpha_news(ticker, limit))
 
 
 def build_news_panel(ticker, ticker_news, cnbc_news, fundament, sa_news=None):
@@ -436,9 +462,16 @@ def build_news_panel(ticker, ticker_news, cnbc_news, fundament, sa_news=None):
 def _do_scan(tickers, period, holding_days, position_type, reward_ratio):
     global _scan_cache
 
-    valid_tickers = [t for t in tickers if verify_ticker(t)]
-    invalid       = [t for t in tickers if t not in valid_tickers]
-    results       = [analyze_ticker(t, period) for t in valid_tickers]
+    with ThreadPoolExecutor(max_workers=min(len(tickers), 6)) as ex:
+        validity = dict(zip(tickers, ex.map(verify_ticker, tickers)))
+    valid_tickers = [t for t in tickers if validity.get(t)]
+    invalid       = [t for t in tickers if not validity.get(t)]
+
+    def _cached_analyze(t):
+        return _cached(_ticker_cache, (t, period), _TICKER_TTL, lambda: analyze_ticker(t, period))
+
+    with ThreadPoolExecutor(max_workers=min(len(valid_tickers), 6)) as ex:
+        results = list(ex.map(_cached_analyze, valid_tickers))
     valid_results = [r for r in results if "error" not in r]
 
     _scan_cache = {r['ticker']: r for r in valid_results}
