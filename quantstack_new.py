@@ -27,6 +27,14 @@ except ImportError:
 
 SEEKING_ALPHA_API_KEY = os.environ.get("SEEKING_ALPHA_API_KEY", "")
 
+try:
+    from alpaca.trading.client import TradingClient
+    from alpaca.trading.requests import MarketOrderRequest, GetOrdersRequest
+    from alpaca.trading.enums import OrderSide, TimeInForce, QueryOrderStatus
+    HAS_ALPACA = True
+except ImportError:
+    HAS_ALPACA = False
+
 warnings.filterwarnings("ignore")
 
 # ── Persisted settings (survives app close/reopen) ────────────────────────────
@@ -974,6 +982,21 @@ app.index_string = '''
 
     /* Discover controls */
     .qs-discover-label{font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;padding:6px 0 2px;font-weight:600}
+
+    /* Trade (Alpaca) panel */
+    .qs-trade-warning{font-size:9px;color:var(--warn);padding:4px 10px 2px;line-height:1.5;font-style:italic}
+    .qs-trade-status{padding:7px 10px;border-radius:var(--r2);margin:4px 10px;font-size:11px}
+    .qs-trade-status.connected{background:rgba(31,122,77,.1);border:1px solid rgba(31,122,77,.25)}
+    .qs-trade-status.error{background:rgba(179,58,58,.1);border:1px solid rgba(179,58,58,.25)}
+    .qs-trade-info{font-size:10px;font-family:var(--mono);color:var(--muted);margin-top:2px}
+    .qs-order-flash{padding:7px 10px;border-radius:var(--r2);font-size:11px;font-family:var(--mono);margin-top:4px}
+    .qs-order-flash.ok{background:rgba(31,122,77,.1);border:1px solid rgba(31,122,77,.25);color:var(--bull)}
+    .qs-order-flash.err{background:rgba(179,58,58,.1);border:1px solid rgba(179,58,58,.25);color:var(--bear)}
+    .qs-app.dark .qs-trade-status.connected{background:rgba(63,176,112,.12);border-color:rgba(63,176,112,.3)}
+    .qs-app.dark .qs-trade-status.error{background:rgba(248,81,73,.12);border-color:rgba(248,81,73,.3)}
+    .qs-app.dark .qs-order-flash.ok{background:rgba(63,176,112,.12);border-color:rgba(63,176,112,.3)}
+    .qs-app.dark .qs-order-flash.err{background:rgba(248,81,73,.12);border-color:rgba(248,81,73,.3)}
+    .qs-trade-acct{background:var(--surface);border:1px solid var(--line);border-radius:var(--r3);padding:10px 14px;margin-bottom:8px}
   </style>
 </head>
 <body>
@@ -996,6 +1019,8 @@ def header():
             html.Button("Scanner",  id="tab-scanner",  n_clicks=0,
                         className="qs-tab active"),
             html.Button("Discover", id="tab-discover", n_clicks=0,
+                        className="qs-tab"),
+            html.Button("Trade",    id="tab-trade",    n_clicks=0,
                         className="qs-tab"),
         ], className="qs-tabs"),
         html.Div(className="qs-spacer"),
@@ -1246,6 +1271,7 @@ app.layout = html.Div([
     dcc.Store(id="theme",           data="light",       storage_type="local"),
     dcc.Store(id="active-tab",      data="scanner",     storage_type="local"),
     dcc.Store(id="ticker-store",    data=_saved_tickers, storage_type="local"),
+    dcc.Store(id="alpaca-creds-store", data={"key":"","secret":"","paper":True}, storage_type="local"),
     header(),
     html.Div(id="subbar-area", children=subbar_idle()),
     html.Div([
@@ -1315,6 +1341,64 @@ app.layout = html.Div([
                 ], className="qs-field-block"),
                 html.Div(id="discover-desc",
                          style={"fontSize":10,"color":"var(--muted)","padding":"4px 0"}),
+            ]),
+
+            # ── Alpaca Trade controls ─────────────────────────────────
+            html.Div(id="trade-controls", style={"display":"none"}, children=[
+                html.Div("Alpaca Connection", className="qs-section-h"),
+                html.Div("⚠ Keys saved to your browser only. Use Paper Trading first.",
+                         className="qs-trade-warning"),
+                html.Div([
+                    html.Span("API Key", className="qs-label"),
+                    dcc.Input(id="alpaca-key", type="password",
+                              placeholder="PKXXXXXXXXXXXXXXXX",
+                              className="qs-input", debounce=True),
+                ], className="qs-field-block"),
+                html.Div([
+                    html.Span("API Secret", className="qs-label"),
+                    dcc.Input(id="alpaca-secret", type="password",
+                              placeholder="••••••••••••••••••••••••••••••••••••••••",
+                              className="qs-input", debounce=True),
+                ], className="qs-field-block"),
+                html.Div([
+                    html.Span("Mode", className="qs-label"),
+                    dcc.Dropdown(id="alpaca-mode",
+                        options=[{"label":"Paper Trading (Safe)","value":"paper"},
+                                 {"label":"Live Trading (Real Money)","value":"live"}],
+                        value="paper", clearable=False,
+                        style={"fontFamily":"var(--mono)","fontSize":11}),
+                ], className="qs-field-block"),
+                html.Div([
+                    html.Button("Connect", id="alpaca-connect-btn", n_clicks=0,
+                                className="qs-btn-primary"),
+                ], className="qs-field-block"),
+                html.Div(id="alpaca-connection-status"),
+                html.Div("Quick Order", className="qs-section-h",
+                         style={"borderTop":"2px solid var(--line)","marginTop":4}),
+                html.Div([
+                    html.Span("Ticker", className="qs-label"),
+                    dcc.Input(id="trade-ticker", type="text", placeholder="e.g. AAPL",
+                              className="qs-input",
+                              style={"textTransform":"uppercase"}),
+                ], className="qs-field-block"),
+                html.Div([
+                    html.Span("Shares", className="qs-label"),
+                    dcc.Input(id="trade-qty", type="number", value=1, min=1,
+                              className="qs-input"),
+                ], className="qs-field-block"),
+                html.Div([
+                    html.Span("Side", className="qs-label"),
+                    dcc.Dropdown(id="trade-side",
+                        options=[{"label":"▲ Buy","value":"buy"},
+                                 {"label":"▼ Sell / Short","value":"sell"}],
+                        value="buy", clearable=False,
+                        style={"fontFamily":"var(--mono)","fontSize":11}),
+                ], className="qs-field-block"),
+                html.Div([
+                    html.Button("Place Market Order", id="trade-place-btn", n_clicks=0,
+                                className="qs-btn-primary"),
+                ], className="qs-field-block"),
+                html.Div(id="trade-order-result"),
             ]),
 
             # ── Trade Calculator — always static ──
@@ -1762,32 +1846,275 @@ def run_discovery(n, mode, max_r, period, holding_days, position_type, reward_ra
     return _do_scan(tickers, period, holding_days, position_type, reward_ratio)
 
 
+# ── Alpaca trade view helpers ─────────────────────────────────────────────────
+
+def build_trade_center(creds):
+    if not creds or not creds.get("key"):
+        return html.Div([
+            html.Div("◈", style={"fontSize":40,"color":"var(--muted-2)","lineHeight":1}),
+            html.Div("Alpaca Trading", style={"fontWeight":600,"fontSize":14,"color":"var(--ink-2)","marginTop":8}),
+            html.Div("Enter your Alpaca API credentials in the left panel to connect.",
+                     style={"fontSize":11,"color":"var(--muted)","marginTop":4}),
+        ], className="qs-empty")
+    if not HAS_ALPACA:
+        return html.Div([
+            html.Div("◈", style={"fontSize":40,"color":"var(--muted-2)","lineHeight":1}),
+            html.Div("alpaca-py not installed", style={"fontWeight":600,"fontSize":13,"color":"var(--bear)","marginTop":8}),
+            html.Div("Run: pip install alpaca-py", style={"fontFamily":"var(--mono)","fontSize":11,"color":"var(--muted)","marginTop":4}),
+        ], className="qs-empty")
+    try:
+        client = TradingClient(creds["key"], creds["secret"], paper=creds.get("paper", True))
+        account = client.get_account()
+        positions = client.get_all_positions()
+        orders = list(client.get_orders(GetOrdersRequest(status=QueryOrderStatus.ALL)))[:10]
+        mode = "PAPER" if creds.get("paper", True) else "LIVE"
+        mode_color = "var(--accent)" if creds.get("paper", True) else "var(--bear)"
+        acct_strip = html.Div([
+            html.Span(f"● {mode}", style={"fontFamily":"var(--mono)","fontWeight":700,
+                                          "color":mode_color,"marginRight":16}),
+            html.Span(f"Portfolio  ${float(account.portfolio_value):,.2f}",
+                      style={"fontFamily":"var(--mono)","fontWeight":600,"marginRight":16}),
+            html.Span(f"Buying Power  ${float(account.buying_power):,.2f}",
+                      style={"fontFamily":"var(--mono)","color":"var(--muted)"}),
+        ], className="qs-trade-acct")
+        pos_rows = [html.Tr([
+            html.Td(p.symbol, className="sym"),
+            html.Td(str(p.qty), className="price"),
+            html.Td(f"${float(p.avg_entry_price):.2f}"),
+            html.Td(f"${float(p.current_price):.2f}", className="price"),
+            html.Td(f"${float(p.market_value):,.2f}"),
+            html.Td(f"${float(p.unrealized_pl):+,.2f}",
+                    className="td-bull" if float(p.unrealized_pl) >= 0 else "td-bear"),
+            html.Td(f"{float(p.unrealized_plpc)*100:+.2f}%",
+                    className="td-bull" if float(p.unrealized_plpc) >= 0 else "td-bear"),
+        ]) for p in positions]
+        pos_card = html.Div([
+            html.Div([html.Span("Positions"),
+                      html.Span(str(len(positions)), className="badge")], className="qs-card-h"),
+            html.Div([html.Table([
+                html.Thead(html.Tr([html.Th(h) for h in
+                    ["Symbol","Qty","Avg Cost","Price","Mkt Value","P&L","P&L %"]])),
+                html.Tbody(pos_rows if pos_rows else [html.Tr([
+                    html.Td("No open positions", colSpan=7,
+                            style={"textAlign":"center","color":"var(--muted-2)","padding":"20px"})])]),
+            ], className="qs-table")], style={"overflowX":"auto"}),
+        ], className="qs-card")
+        ord_rows = [html.Tr([
+            html.Td(o.symbol, className="sym"),
+            html.Td(o.side.value.upper()),
+            html.Td(str(o.qty)),
+            html.Td(o.order_type.value if hasattr(o, 'order_type') else str(o.type)),
+            html.Td(o.status.value,
+                    className=("td-bull" if o.status.value in ("filled","partially_filled")
+                               else "td-bear" if o.status.value in ("canceled","rejected","expired")
+                               else "")),
+            html.Td(str(o.filled_qty or "—")),
+            html.Td(str(o.submitted_at)[:16] if o.submitted_at else "—"),
+        ]) for o in orders]
+        ord_card = html.Div([
+            html.Div([html.Span("Recent Orders"),
+                      html.Span("10", className="badge")], className="qs-card-h"),
+            html.Div([html.Table([
+                html.Thead(html.Tr([html.Th(h) for h in
+                    ["Symbol","Side","Qty","Type","Status","Filled","Time"]])),
+                html.Tbody(ord_rows if ord_rows else [html.Tr([
+                    html.Td("No orders", colSpan=7,
+                            style={"textAlign":"center","color":"var(--muted-2)","padding":"20px"})])]),
+            ], className="qs-table")], style={"overflowX":"auto"}),
+        ], className="qs-card")
+        return html.Div([acct_strip, pos_card, ord_card],
+                        style={"display":"flex","flexDirection":"column","gap":8,"padding":8})
+    except Exception as e:
+        return html.Div([
+            html.Div("◈", style={"fontSize":40,"color":"var(--bear)","lineHeight":1}),
+            html.Div("Connection Error", style={"fontWeight":600,"fontSize":14,"color":"var(--bear)","marginTop":8}),
+            html.Div(str(e)[:120], style={"fontSize":10,"color":"var(--muted)","fontFamily":"var(--mono)","marginTop":4}),
+        ], className="qs-empty")
+
+
+def trade_subbar(creds):
+    if not creds or not creds.get("key"):
+        return html.Div([
+            html.Span("Alpaca Trading · Not connected", style={"color":"var(--muted)"}),
+            html.Div(className="qs-spacer"),
+            html.Span("Market orders · Day TIF",
+                      style={"fontFamily":"var(--mono)","fontSize":10,"color":"var(--muted)"}),
+        ], className="qs-subbar")
+    mode = "Paper" if creds.get("paper", True) else "LIVE"
+    mode_color = "var(--accent)" if creds.get("paper", True) else "var(--bear)"
+    return html.Div([
+        html.Span([html.Span("● ", style={"color":mode_color}),
+                   html.Span(f"Alpaca · {mode} Trading",
+                             style={"fontFamily":"var(--mono)","fontWeight":600})]),
+        html.Div(className="qs-spacer"),
+        html.Span("Market orders · Day TIF",
+                  style={"fontFamily":"var(--mono)","fontSize":10,"color":"var(--muted)"}),
+    ], className="qs-subbar")
+
+
 # ── Tab switching ──────────────────────────────────────────────────────────────
 
 @app.callback(
     [Output("active-tab",     "data"),
      Output("tab-scanner",    "className"),
-     Output("tab-discover",   "className")],
+     Output("tab-discover",   "className"),
+     Output("tab-trade",      "className")],
     [Input("tab-scanner",  "n_clicks"),
-     Input("tab-discover", "n_clicks")],
+     Input("tab-discover", "n_clicks"),
+     Input("tab-trade",    "n_clicks")],
     prevent_initial_call=True,
 )
-def switch_tab(n_scanner, n_discover):
+def switch_tab(n_scanner, n_discover, n_trade):
     tid = dash.ctx.triggered_id
     if tid == "tab-discover":
-        return "discover", "qs-tab", "qs-tab active"
-    return "scanner", "qs-tab active", "qs-tab"
+        return "discover", "qs-tab", "qs-tab active", "qs-tab"
+    if tid == "tab-trade":
+        return "trade", "qs-tab", "qs-tab", "qs-tab active"
+    return "scanner", "qs-tab active", "qs-tab", "qs-tab"
 
 
 @app.callback(
     [Output("scanner-controls-wrapper", "style"),
-     Output("discover-controls",        "style")],
+     Output("discover-controls",        "style"),
+     Output("trade-controls",           "style")],
     Input("active-tab", "data"),
 )
 def switch_panel(tab):
     if tab == "discover":
-        return {"display":"none"}, {"display":"block"}
-    return {"display":"block"}, {"display":"none"}
+        return {"display":"none"}, {"display":"block"}, {"display":"none"}
+    if tab == "trade":
+        return {"display":"none"}, {"display":"none"}, {"display":"block"}
+    return {"display":"block"}, {"display":"none"}, {"display":"none"}
+
+
+@app.callback(
+    [Output("center-area", "children", allow_duplicate=True),
+     Output("subbar-area", "children", allow_duplicate=True)],
+    [Input("active-tab", "data"),
+     Input("trade-order-result", "children")],
+    State("alpaca-creds-store", "data"),
+    prevent_initial_call=True,
+)
+def show_trade_view(tab, order_result, creds):
+    if tab != "trade":
+        return no_update, no_update
+    return build_trade_center(creds), trade_subbar(creds)
+
+
+@app.callback(
+    [Output("alpaca-connection-status", "children", allow_duplicate=True),
+     Output("alpaca-creds-store", "data", allow_duplicate=True)],
+    Input("alpaca-connect-btn", "n_clicks"),
+    [State("alpaca-key", "value"),
+     State("alpaca-secret", "value"),
+     State("alpaca-mode", "value"),
+     State("alpaca-creds-store", "data")],
+    prevent_initial_call=True,
+)
+def connect_alpaca(n, key, secret, mode, current_creds):
+    if not n:
+        return no_update, no_update
+    if not key or not key.strip():
+        return html.Div("Enter API Key and Secret.", className="qs-calc-hint"), no_update
+    if not secret or not secret.strip():
+        return html.Div("Enter API Secret.", className="qs-calc-hint"), no_update
+    if not HAS_ALPACA:
+        return html.Div("alpaca-py not installed. Add it to requirements.txt and redeploy.",
+                        className="qs-calc-hint"), no_update
+    paper = (mode == "paper")
+    try:
+        client = TradingClient(key.strip(), secret.strip(), paper=paper)
+        account = client.get_account()
+        creds = {"key": key.strip(), "secret": secret.strip(), "paper": paper}
+        status = html.Div([
+            html.Div(f"✓ Connected · {'Paper' if paper else 'LIVE'}",
+                     style={"color":"var(--bull)","fontWeight":600,"fontSize":11,
+                            "fontFamily":"var(--mono)"}),
+            html.Div(f"Buying Power: ${float(account.buying_power):,.2f}",
+                     className="qs-trade-info"),
+            html.Div(f"Portfolio: ${float(account.portfolio_value):,.2f}",
+                     className="qs-trade-info"),
+        ], className="qs-trade-status connected")
+        return status, creds
+    except Exception as e:
+        status = html.Div([
+            html.Div("✗ Connection failed",
+                     style={"color":"var(--bear)","fontWeight":600,"fontSize":11}),
+            html.Div(str(e)[:100], style={"fontSize":10,"color":"var(--muted)","marginTop":2}),
+        ], className="qs-trade-status error")
+        return status, {"key":"","secret":"","paper":True}
+
+
+@app.callback(
+    Output("trade-order-result", "children"),
+    Input("trade-place-btn", "n_clicks"),
+    [State("trade-ticker", "value"),
+     State("trade-qty", "value"),
+     State("trade-side", "value"),
+     State("alpaca-creds-store", "data")],
+    prevent_initial_call=True,
+)
+def place_alpaca_order(n, ticker, qty, side, creds):
+    if not n:
+        return no_update
+    if not creds or not creds.get("key"):
+        return html.Div("Not connected. Connect to Alpaca first.",
+                        className="qs-order-flash err")
+    if not ticker or not ticker.strip():
+        return html.Div("Enter a ticker symbol.", className="qs-order-flash err")
+    if not HAS_ALPACA:
+        return html.Div("alpaca-py not installed.", className="qs-order-flash err")
+    ticker = ticker.strip().upper()
+    qty = max(1, int(qty or 1))
+    try:
+        client = TradingClient(creds["key"], creds["secret"], paper=creds.get("paper", True))
+        order_data = MarketOrderRequest(
+            symbol=ticker,
+            qty=qty,
+            side=OrderSide.BUY if side == "buy" else OrderSide.SELL,
+            time_in_force=TimeInForce.DAY,
+        )
+        order = client.submit_order(order_data)
+        return html.Div([
+            html.Div("✓ Order submitted",
+                     style={"fontWeight":600,"color":"var(--bull)"}),
+            html.Div(f"{side.upper()} {qty} × {ticker}  ·  Market  ·  DAY",
+                     style={"marginTop":2}),
+            html.Div(f"ID: {str(order.id)[:8]}…",
+                     style={"color":"var(--muted)","marginTop":1}),
+        ], className="qs-order-flash ok")
+    except Exception as e:
+        return html.Div([
+            html.Div("✗ Order failed", style={"fontWeight":600}),
+            html.Div(str(e)[:100], style={"marginTop":2}),
+        ], className="qs-order-flash err")
+
+
+@app.callback(
+    [Output("alpaca-key",    "value"),
+     Output("alpaca-secret", "value"),
+     Output("alpaca-mode",   "value"),
+     Output("alpaca-connection-status", "children", allow_duplicate=True)],
+    Input("alpaca-creds-store", "data"),
+    prevent_initial_call=False,
+)
+def restore_alpaca_fields(creds):
+    if not creds or not creds.get("key"):
+        return "", "", "paper", html.Div()
+    mode = "paper" if creds.get("paper", True) else "live"
+    hint = html.Div("🔑 Credentials restored — click Connect to verify.",
+                    style={"fontSize":10,"color":"var(--muted)","padding":"4px 10px",
+                           "fontFamily":"var(--mono)"})
+    return creds.get("key",""), creds.get("secret",""), mode, hint
+
+
+@app.callback(
+    Output("trade-ticker", "value"),
+    Input("selected-ticker", "data"),
+    prevent_initial_call=True,
+)
+def fill_trade_ticker(ticker):
+    return ticker if ticker else no_update
 
 
 # ── News panel ─────────────────────────────────────────────────────────────────
