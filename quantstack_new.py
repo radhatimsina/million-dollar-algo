@@ -14,6 +14,7 @@ from sklearn.preprocessing import StandardScaler
 from hmmlearn.hmm import GaussianHMM
 from scipy.stats import norm
 import feedparser
+import requests
 
 try:
     from finvizfinance.screener.overview import Overview as FVOverview
@@ -21,6 +22,8 @@ try:
     HAS_FINVIZ = True
 except ImportError:
     HAS_FINVIZ = False
+
+SEEKING_ALPHA_API_KEY = os.environ.get("SEEKING_ALPHA_API_KEY", "")
 
 warnings.filterwarnings("ignore")
 
@@ -337,7 +340,33 @@ def get_cnbc_news(limit=6):
         return []
 
 
-def build_news_panel(ticker, ticker_news, cnbc_news, fundament):
+def get_seeking_alpha_news(ticker, limit=5):
+    if not SEEKING_ALPHA_API_KEY:
+        return []
+    try:
+        url = "https://seeking-alpha.p.rapidapi.com/news/v2/list-by-symbol"
+        headers = {
+            "X-RapidAPI-Key":  SEEKING_ALPHA_API_KEY,
+            "X-RapidAPI-Host": "seeking-alpha.p.rapidapi.com",
+        }
+        params = {"id": ticker.lower(), "size": limit}
+        resp = requests.get(url, headers=headers, params=params, timeout=8)
+        resp.raise_for_status()
+        items = resp.json().get("data", [])
+        news = []
+        for item in items:
+            attr = item.get("attributes", {})
+            news.append({
+                "title":     attr.get("title", ""),
+                "link":      f"https://seekingalpha.com{item.get('links', {}).get('self', '')}",
+                "published": attr.get("publishOn", "")[:16],
+            })
+        return news
+    except Exception:
+        return []
+
+
+def build_news_panel(ticker, ticker_news, cnbc_news, fundament, sa_news=None):
     sections = []
 
     if fundament:
@@ -382,6 +411,18 @@ def build_news_panel(ticker, ticker_news, cnbc_news, fundament):
                 html.Div([html.Span("CNBC", className="qs-news-src cnbc"),
                           html.Span(item['published'][:16] if item['published'] else '',
                                     className="qs-news-meta")]),
+            ], className="qs-news-item"))
+        sections.append(html.Div(items, className="qs-news-panel"))
+
+    if sa_news:
+        sections.append(html.Div(f"{ticker} Analysis · Seeking Alpha", className="qs-section-h"))
+        items = []
+        for item in sa_news:
+            items.append(html.Div([
+                html.A(item['title'], href=item['link'], target="_blank",
+                       className="qs-news-title"),
+                html.Div([html.Span("SA", className="qs-news-src sa"),
+                          html.Span(item['published'], className="qs-news-meta")]),
             ], className="qs-news-item"))
         sections.append(html.Div(items, className="qs-news-panel"))
 
@@ -891,6 +932,7 @@ app.index_string = '''
     .qs-news-src{display:inline-block;font-size:9px;font-weight:700;padding:1px 4px;border-radius:var(--r1);margin-right:4px}
     .qs-news-src.cnbc{background:#cc0000;color:#fff}
     .qs-news-src.finviz{background:var(--accent);color:#fff}
+    .qs-news-src.sa{background:#f58220;color:#fff}
     .qs-news-meta{font-size:9px;color:var(--muted-2);font-family:var(--mono)}
     .qs-fund-grid{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:4px 10px 8px}
     .qs-fund-cell{display:flex;flex-direction:column;gap:1px}
@@ -1166,10 +1208,11 @@ def statusbar(msg="Ready"):
 
 app.layout = html.Div([
     dcc.Interval(id="tick", interval=1000),
-    dcc.Store(id="selected-ticker", data=None),
-    dcc.Store(id="sltp-store", data=None),
-    dcc.Store(id="theme", data="light"),
-    dcc.Store(id="active-tab", data="scanner"),
+    dcc.Store(id="selected-ticker", data=None,          storage_type="local"),
+    dcc.Store(id="sltp-store",      data=None,          storage_type="local"),
+    dcc.Store(id="theme",           data="light",       storage_type="local"),
+    dcc.Store(id="active-tab",      data="scanner",     storage_type="local"),
+    dcc.Store(id="ticker-store",    data=_saved_tickers, storage_type="local"),
     header(),
     html.Div(id="subbar-area", children=subbar_idle()),
     html.Div([
@@ -1180,7 +1223,7 @@ app.layout = html.Div([
             html.Div("Input Parameters", className="qs-section-h"),
             html.Div([
                 html.Span("Tickers", className="qs-label"),
-                dcc.Textarea(id="ticker-input", value=_saved_tickers,
+                dcc.Textarea(id="ticker-input", value=None,
                              className="qs-textarea",
                              placeholder="e.g. AAPL, MSFT, TSLA"),
             ], className="qs-field-block"),
@@ -1315,7 +1358,8 @@ app.layout = html.Div([
      Output("subbar-area",      "children", allow_duplicate=True),
      Output("statusbar-area",   "children", allow_duplicate=True),
      Output("selected-ticker",  "data",     allow_duplicate=True),
-     Output("sltp-store",       "data",     allow_duplicate=True)],
+     Output("sltp-store",       "data",     allow_duplicate=True),
+     Output("ticker-store",     "data",     allow_duplicate=True)],
     Input("analyze-button", "n_clicks"),
     [State("ticker-input",  "value"),
      State("period-select", "value"),
@@ -1330,10 +1374,10 @@ def run_scan(_, ticker_input, period, holding_days, position_type, reward_ratio)
     if not tickers:
         return ({"display":"none"}, [], html.Div(center_empty(), className="qs-center-inner"),
                 right_panel_empty(), subbar_idle(),
-                statusbar("Error: no tickers"), None, None)
+                statusbar("Error: no tickers"), None, None, no_update)
 
     save_settings({"tickers": ticker_input})
-    return _do_scan(tickers, period, holding_days, position_type, reward_ratio)
+    return _do_scan(tickers, period, holding_days, position_type, reward_ratio) + (ticker_input,)
 
 
 @app.callback(
@@ -1724,8 +1768,20 @@ def update_news(ticker):
     if not ticker:
         return html.Div()
     fundament, ticker_news = get_finviz_quote(ticker)
-    cnbc_news = get_cnbc_news(5)
-    return build_news_panel(ticker, ticker_news, cnbc_news, fundament)
+    cnbc_news  = get_cnbc_news(5)
+    sa_news    = get_seeking_alpha_news(ticker, 5)
+    return build_news_panel(ticker, ticker_news, cnbc_news, fundament, sa_news)
+
+
+# ── Restore ticker textarea from localStorage on page load ────────────────────
+
+@app.callback(
+    Output("ticker-input", "value"),
+    Input("ticker-store", "data"),
+    prevent_initial_call=False,
+)
+def restore_ticker_input(stored):
+    return stored or _saved_tickers
 
 
 # ── Entry point ───────────────────────────────────────────────────────────────
