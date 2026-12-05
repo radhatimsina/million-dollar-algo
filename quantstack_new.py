@@ -717,6 +717,7 @@ app.index_string = '''
     .qs-tab{font-size:11px;padding:6px 11px;color:var(--muted);border:none;background:transparent;letter-spacing:.02em;text-transform:uppercase;font-weight:500}
     .qs-tab.active{color:var(--ink);box-shadow:inset 0 -2px 0 var(--ink)}
     .qs-tab:hover:not(.active){color:var(--ink-2)}
+    a.qs-tab-link{text-decoration:none;display:inline-flex;align-items:center}
     .qs-spacer{flex:1}
     .qs-pill{display:inline-flex;align-items:center;gap:6px;font-size:11px;padding:4px 9px;border:1px solid var(--line);border-radius:999px;color:var(--ink-2);background:var(--surface);white-space:nowrap}
     .qs-pill .dot{width:6px;height:6px;border-radius:50%}
@@ -1022,6 +1023,11 @@ def header():
                         className="qs-tab"),
             html.Button("Trade",    id="tab-trade",    n_clicks=0,
                         className="qs-tab"),
+            html.A("OpenTraderWorld",
+                   href="https://github.com/radhatimsina/OpenTraderWorld",
+                   target="_blank", rel="noopener noreferrer",
+                   title="OpenTraderWorld setup and SMA crossover backtest on GitHub",
+                   className="qs-tab qs-tab-link"),
         ], className="qs-tabs"),
         html.Div(className="qs-spacer"),
         html.Div([html.Span(className="dot"),
@@ -2096,7 +2102,7 @@ def place_alpaca_order(n, ticker, qty, side, creds):
      Output("alpaca-mode",   "value"),
      Output("alpaca-connection-status", "children", allow_duplicate=True)],
     Input("alpaca-creds-store", "data"),
-    prevent_initial_call=False,
+    prevent_initial_call='initial_duplicate',
 )
 def restore_alpaca_fields(creds):
     if not creds or not creds.get("key"):
