@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+*.spec
+build/
+dist/
+*.exe
+.env
+.DS_Store
+*.log
+venv/
+.venv/

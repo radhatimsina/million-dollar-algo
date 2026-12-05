@@ -1,0 +1,12 @@
+dash>=2.17.0
+plotly>=5.22.0
+yfinance>=0.2.40
+pandas>=2.1.0
+numpy>=1.26.0
+hurst>=0.0.5
+scikit-learn>=1.4.0
+hmmlearn>=0.3.2
+scipy>=1.12.0
+finvizfinance>=0.14.6
+feedparser>=6.0.11
+gunicorn>=21.2.0
