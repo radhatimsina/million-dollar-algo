@@ -1,1 +1,1 @@
-web: gunicorn quantstack_new:server --workers 1 --threads 4 --timeout 120 --bind 0.0.0.0:$PORT
+web: gunicorn quantstack_new:server --workers 2 --threads 4 --timeout 120 --bind 0.0.0.0:$PORT
