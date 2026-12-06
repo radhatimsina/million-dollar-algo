@@ -998,6 +998,18 @@ app.index_string = '''
     .qs-app.dark .qs-order-flash.ok{background:rgba(63,176,112,.12);border-color:rgba(63,176,112,.3)}
     .qs-app.dark .qs-order-flash.err{background:rgba(248,81,73,.12);border-color:rgba(248,81,73,.3)}
     .qs-trade-acct{background:var(--surface);border:1px solid var(--line);border-radius:var(--r3);padding:10px 14px;margin-bottom:8px}
+    .qs-acct-strip{padding:6px 10px;display:grid;grid-template-columns:1fr 1fr;gap:4px}
+    .qs-acct-cell{display:flex;flex-direction:column;gap:1px}
+    .qs-acct-cell .ak{font-size:9px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted-2);font-weight:600}
+    .qs-acct-cell .av{font-size:12px;font-family:var(--mono);font-weight:700;color:var(--ink)}
+    .autotrade-on{background:var(--bull)!important;color:#fff!important;border-color:var(--bull)!important}
+    .qs-autolog-item{font-size:10px;font-family:var(--mono);padding:3px 10px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between}
+    .qs-autolog-item:last-child{border-bottom:none}
+    .qs-autolog-item.ok{color:var(--bull)}
+    .qs-autolog-item.skip{color:var(--muted)}
+    .qs-autolog-item.err{color:var(--bear)}
+    .qs-autolog-wrap{border:1px solid var(--line);border-radius:var(--r2);margin:4px 10px;overflow:hidden;max-height:120px;overflow-y:auto}
+    .qs-autolog-h{font-size:9px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted-2);padding:4px 10px;font-weight:600;border-bottom:1px solid var(--line)}
   </style>
 </head>
 <body>
@@ -1277,7 +1289,10 @@ app.layout = html.Div([
     dcc.Store(id="theme",           data="light",       storage_type="local"),
     dcc.Store(id="active-tab",      data="scanner",     storage_type="local"),
     dcc.Store(id="ticker-store",    data=_saved_tickers, storage_type="local"),
-    dcc.Store(id="alpaca-creds-store", data={"key":"","secret":"","paper":True}, storage_type="local"),
+    dcc.Store(id="alpaca-creds-store",   data={"key":"","secret":"","paper":True}, storage_type="local"),
+    dcc.Store(id="scan-results-store",   data=None,                               storage_type="session"),
+    dcc.Store(id="autotrade-store",      data={"enabled":False,"qty":1,"max_trades":3,"mode":"buy_sell"}, storage_type="local"),
+    dcc.Store(id="autotrade-log-store",  data=[],                                 storage_type="session"),
     header(),
     html.Div(id="subbar-area", children=subbar_idle()),
     html.Div([
@@ -1379,6 +1394,8 @@ app.layout = html.Div([
                                 className="qs-btn-primary"),
                 ], className="qs-field-block"),
                 html.Div(id="alpaca-connection-status"),
+                # Account summary strip — populated after connect / tab switch
+                html.Div(id="trade-account-strip"),
                 html.Div("Quick Order", className="qs-section-h",
                          style={"borderTop":"2px solid var(--line)","marginTop":4}),
                 html.Div([
@@ -1405,6 +1422,38 @@ app.layout = html.Div([
                                 className="qs-btn-primary"),
                 ], className="qs-field-block"),
                 html.Div(id="trade-order-result"),
+                # ── Auto-Trade ────────────────────────────────────────
+                html.Div("Auto-Trade", className="qs-section-h",
+                         style={"borderTop":"2px solid var(--line)","marginTop":4}),
+                html.Div([
+                    html.Button("AUTO OFF", id="autotrade-toggle-btn", n_clicks=0,
+                                style={"width":"100%","padding":"8px","fontFamily":"var(--mono)",
+                                       "fontWeight":700,"fontSize":12,"border":"2px solid var(--line)",
+                                       "borderRadius":"var(--r2)","cursor":"pointer",
+                                       "background":"var(--surface-2)","color":"var(--muted)",
+                                       "letterSpacing":".06em"}),
+                ], className="qs-field-block"),
+                html.Div([
+                    html.Span("Shares/Signal", className="qs-label"),
+                    dcc.Input(id="autotrade-qty", type="number", value=1, min=1,
+                              className="qs-input"),
+                ], className="qs-field-block"),
+                html.Div([
+                    html.Span("Max signals/scan", className="qs-label"),
+                    dcc.Input(id="autotrade-max", type="number", value=3, min=1, max=10,
+                              className="qs-input"),
+                ], className="qs-field-block"),
+                html.Div([
+                    html.Span("Signals to act on", className="qs-label"),
+                    dcc.Dropdown(id="autotrade-mode",
+                        options=[{"label":"Buy + Sell","value":"buy_sell"},
+                                 {"label":"Buy only","value":"buy_only"},
+                                 {"label":"Sell only","value":"sell_only"}],
+                        value="buy_sell", clearable=False,
+                        style={"fontFamily":"var(--mono)","fontSize":11}),
+                ], className="qs-field-block"),
+                html.Div(id="autotrade-warn-live"),
+                html.Div(id="autotrade-log-display"),
             ]),
 
             # ── Trade Calculator — always static ──
@@ -1482,7 +1531,8 @@ app.layout = html.Div([
      Output("statusbar-area",   "children", allow_duplicate=True),
      Output("selected-ticker",  "data",     allow_duplicate=True),
      Output("sltp-store",       "data",     allow_duplicate=True),
-     Output("ticker-store",     "data",     allow_duplicate=True)],
+     Output("ticker-store",     "data",     allow_duplicate=True),
+     Output("scan-results-store","data",    allow_duplicate=True)],
     Input("analyze-button", "n_clicks"),
     [State("ticker-input",  "value"),
      State("period-select", "value"),
@@ -1497,10 +1547,13 @@ def run_scan(_, ticker_input, period, holding_days, position_type, reward_ratio)
     if not tickers:
         return ({"display":"none"}, [], html.Div(center_empty(), className="qs-center-inner"),
                 right_panel_empty(), subbar_idle(),
-                statusbar("Error: no tickers"), None, None, no_update)
+                statusbar("Error: no tickers"), None, None, no_update, None)
 
     save_settings({"tickers": ticker_input})
-    return _do_scan(tickers, period, holding_days, position_type, reward_ratio) + (ticker_input,)
+    scan_tuple = _do_scan(tickers, period, holding_days, position_type, reward_ratio)
+    scan_summary = [{"ticker": t, "signal": r.get("algo_signal",""), "price": r.get("current_price",0)}
+                    for t, r in _scan_cache.items()]
+    return scan_tuple + (ticker_input, scan_summary)
 
 
 @app.callback(
@@ -1830,7 +1883,8 @@ def correlation_vs_spy(_, ticker_raw):
      Output("subbar-area",      "children", allow_duplicate=True),
      Output("statusbar-area",   "children", allow_duplicate=True),
      Output("selected-ticker",  "data",     allow_duplicate=True),
-     Output("sltp-store",       "data",     allow_duplicate=True)],
+     Output("sltp-store",       "data",     allow_duplicate=True),
+     Output("scan-results-store","data",    allow_duplicate=True)],
     Input("discover-btn", "n_clicks"),
     [State("discover-mode",  "value"),
      State("discover-max",   "value"),
@@ -1848,8 +1902,11 @@ def run_discovery(n, mode, max_r, period, holding_days, position_type, reward_ra
         return ({"display":"none"}, [], html.Div(center_empty(), className="qs-center-inner"),
                 right_panel_empty(), subbar_idle(),
                 statusbar("Discovery: no results (Finviz unavailable or no matches)"),
-                None, None)
-    return _do_scan(tickers, period, holding_days, position_type, reward_ratio)
+                None, None, None)
+    scan_tuple = _do_scan(tickers, period, holding_days, position_type, reward_ratio)
+    scan_summary = [{"ticker": t, "signal": r.get("algo_signal",""), "price": r.get("current_price",0)}
+                    for t, r in _scan_cache.items()]
+    return scan_tuple + (scan_summary,)
 
 
 # ── Alpaca trade view helpers ─────────────────────────────────────────────────
@@ -2148,6 +2205,218 @@ def update_news(ticker):
 )
 def restore_ticker_input(stored):
     return stored or _saved_tickers
+
+
+# ── Auto-trade toggle ──────────────────────────────────────────────────────────
+
+@app.callback(
+    [Output("autotrade-store",      "data",     allow_duplicate=True),
+     Output("autotrade-toggle-btn", "children", allow_duplicate=True),
+     Output("autotrade-toggle-btn", "className",allow_duplicate=True)],
+    Input("autotrade-toggle-btn", "n_clicks"),
+    State("autotrade-store", "data"),
+    prevent_initial_call=True,
+)
+def toggle_autotrade(n, store):
+    if not n:
+        raise dash.exceptions.PreventUpdate
+    store = store or {"enabled": False, "qty": 1, "max_trades": 3, "mode": "buy_sell"}
+    store["enabled"] = not store.get("enabled", False)
+    if store["enabled"]:
+        return store, "AUTO ON", "qs-btn autotrade-on"
+    return store, "AUTO OFF", "qs-btn"
+
+
+# ── Save auto-trade settings when qty/max/mode change ─────────────────────────
+
+@app.callback(
+    Output("autotrade-store", "data", allow_duplicate=True),
+    [Input("autotrade-qty",  "value"),
+     Input("autotrade-max",  "value"),
+     Input("autotrade-mode", "value")],
+    State("autotrade-store", "data"),
+    prevent_initial_call=True,
+)
+def save_autotrade_settings(qty, max_t, mode, store):
+    store = store or {"enabled": False, "qty": 1, "max_trades": 3, "mode": "buy_sell"}
+    if qty:  store["qty"]        = int(qty)
+    if max_t: store["max_trades"] = int(max_t)
+    if mode:  store["mode"]       = mode
+    return store
+
+
+# ── Account strip (left panel) ─────────────────────────────────────────────────
+
+@app.callback(
+    Output("trade-account-strip", "children", allow_duplicate=True),
+    [Input("alpaca-creds-store", "data"),
+     Input("active-tab",         "data")],
+    prevent_initial_call=True,
+)
+def update_account_strip(creds, tab):
+    if tab != "trade":
+        return no_update
+    if not creds or not creds.get("key"):
+        return html.Div()
+    if not HAS_ALPACA:
+        return html.Div()
+    try:
+        client = TradingClient(creds["key"], creds["secret"],
+                               paper=creds.get("paper", True))
+        acct = client.get_account()
+        pv  = float(acct.portfolio_value)
+        bp  = float(acct.buying_power)
+        mode_lbl = "PAPER" if creds.get("paper", True) else "LIVE"
+        mode_color = "#888" if creds.get("paper", True) else "var(--bear)"
+        return html.Div([
+            html.Div(style={"fontSize":"9px","textTransform":"uppercase",
+                            "letterSpacing":".06em","color":mode_color,
+                            "fontWeight":"700","padding":"4px 10px 2px"},
+                     children=f"● {mode_lbl} MODE"),
+            html.Div(className="qs-acct-strip", children=[
+                html.Div(className="qs-acct-cell", children=[
+                    html.Span("Portfolio", className="ak"),
+                    html.Span(f"${pv:,.2f}", className="av"),
+                ]),
+                html.Div(className="qs-acct-cell", children=[
+                    html.Span("Buying Power", className="ak"),
+                    html.Span(f"${bp:,.2f}", className="av"),
+                ]),
+            ]),
+        ])
+    except Exception:
+        return html.Div()
+
+
+# ── Live-mode warning when auto-trade is on ───────────────────────────────────
+
+@app.callback(
+    Output("autotrade-warn-live", "children", allow_duplicate=True),
+    [Input("autotrade-store",    "data"),
+     Input("alpaca-creds-store", "data")],
+    prevent_initial_call=True,
+)
+def autotrade_warn_live(at_store, creds):
+    at_store = at_store or {}
+    creds    = creds    or {}
+    if at_store.get("enabled") and not creds.get("paper", True):
+        return html.Div("⚠ Live trading — real orders will be placed",
+                        style={"color":"var(--bear)","fontSize":"10px",
+                               "padding":"4px 10px","fontWeight":"600"})
+    return html.Div()
+
+
+# ── Auto-trade log display ─────────────────────────────────────────────────────
+
+@app.callback(
+    Output("autotrade-log-display", "children", allow_duplicate=True),
+    Input("autotrade-log-store", "data"),
+    prevent_initial_call=True,
+)
+def update_autotrade_log(log):
+    if not log:
+        return html.Div()
+    items = []
+    for entry in reversed(log[-20:]):
+        cls = "qs-autolog-item " + entry.get("status", "skip")
+        items.append(html.Div(className=cls, children=[
+            html.Span(entry.get("msg", "")),
+            html.Span(entry.get("ts", ""), style={"opacity":".6"}),
+        ]))
+    return html.Div([
+        html.Div("Auto-Trade Log", className="qs-autolog-h"),
+        html.Div(items),
+    ], className="qs-autolog-wrap")
+
+
+# ── Auto-trade executor ────────────────────────────────────────────────────────
+
+@app.callback(
+    Output("autotrade-log-store", "data", allow_duplicate=True),
+    Input("scan-results-store", "data"),
+    [State("autotrade-store",    "data"),
+     State("alpaca-creds-store", "data"),
+     State("autotrade-log-store","data")],
+    prevent_initial_call=True,
+)
+def auto_trade(scan_results, at_store, creds, existing_log):
+    import datetime
+    at_store = at_store or {}
+    creds    = creds    or {}
+    log      = list(existing_log or [])
+
+    if not at_store.get("enabled"):
+        raise dash.exceptions.PreventUpdate
+    if not creds.get("key") or not scan_results:
+        raise dash.exceptions.PreventUpdate
+    if not HAS_ALPACA:
+        raise dash.exceptions.PreventUpdate
+
+    qty        = int(at_store.get("qty", 1))
+    max_trades = int(at_store.get("max_trades", 3))
+    mode       = at_store.get("mode", "buy_sell")
+    ts         = datetime.datetime.now().strftime("%H:%M:%S")
+
+    try:
+        client = TradingClient(creds["key"], creds["secret"],
+                               paper=creds.get("paper", True))
+        acct   = client.get_account()
+        bp     = float(acct.buying_power)
+
+        # build position set
+        positions = {p.symbol: float(p.qty) for p in client.get_all_positions()}
+
+        placed = 0
+        for item in scan_results:
+            if placed >= max_trades:
+                break
+            ticker = item.get("ticker", "")
+            signal = item.get("signal", "").upper()
+            price  = float(item.get("price", 0))
+
+            if signal == "BUY" and mode in ("buy_sell", "buy_only"):
+                cost = price * qty
+                if bp < cost:
+                    log.append({"msg": f"SKIP {ticker} BUY — insufficient bp (${bp:.0f} < ${cost:.0f})",
+                                "status": "skip", "ts": ts})
+                    continue
+                try:
+                    req = MarketOrderRequest(symbol=ticker, qty=qty,
+                                            side=OrderSide.BUY,
+                                            time_in_force=TimeInForce.DAY)
+                    client.submit_order(req)
+                    bp -= cost
+                    placed += 1
+                    log.append({"msg": f"BUY {qty}×{ticker} @ ~${price:.2f}",
+                                "status": "ok", "ts": ts})
+                except Exception as e:
+                    log.append({"msg": f"ERR {ticker} BUY: {str(e)[:40]}",
+                                "status": "err", "ts": ts})
+
+            elif signal == "SELL" and mode in ("buy_sell", "sell_only"):
+                if ticker not in positions:
+                    log.append({"msg": f"SKIP {ticker} SELL — no position",
+                                "status": "skip", "ts": ts})
+                    continue
+                sell_qty = min(qty, int(positions[ticker]))
+                if sell_qty <= 0:
+                    continue
+                try:
+                    req = MarketOrderRequest(symbol=ticker, qty=sell_qty,
+                                            side=OrderSide.SELL,
+                                            time_in_force=TimeInForce.DAY)
+                    client.submit_order(req)
+                    placed += 1
+                    log.append({"msg": f"SELL {sell_qty}×{ticker} @ ~${price:.2f}",
+                                "status": "ok", "ts": ts})
+                except Exception as e:
+                    log.append({"msg": f"ERR {ticker} SELL: {str(e)[:40]}",
+                                "status": "err", "ts": ts})
+
+    except Exception as e:
+        log.append({"msg": f"Auto-trade error: {str(e)[:60]}", "status": "err", "ts": ts})
+
+    return log[-50:]  # keep last 50 entries
 
 
 # ── Entry point ───────────────────────────────────────────────────────────────
