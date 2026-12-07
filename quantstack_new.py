@@ -352,14 +352,20 @@ def hmm_regime(data):
 
 def check_algo_signal(r):
     try:
-        buy = all([r["50_ema_status"]=="ABOVE", r["hurst_exponent"]>0.50,
-                   r["hurst_interpretation"]=="TREND",
-                   r["volatility_regime"]=="LO_VOL", r["bull_bear_regime"]=="BULL"])
-        if buy: return "BUY"
-        sell = all([r["50_ema_status"]=="BELOW", r["hurst_exponent"]<0.50,
-                    r["hurst_interpretation"]=="MEAN-REV",
-                    r["volatility_regime"]=="HI_VOL", r["bull_bear_regime"]=="BEAR"])
-        if sell: return "SELL"
+        bull = sum([
+            r.get("50_ema_status")    == "ABOVE",
+            r.get("bull_bear_regime") == "BULL",
+            r.get("hurst_exponent", 0) > 0.50,
+            r.get("volatility_regime") == "LO_VOL",
+        ])
+        bear = sum([
+            r.get("50_ema_status")    == "BELOW",
+            r.get("bull_bear_regime") == "BEAR",
+            r.get("hurst_exponent", 1) < 0.50,
+            r.get("volatility_regime") == "HI_VOL",
+        ])
+        if bull >= 3: return "BUY"
+        if bear >= 3: return "SELL"
         return "NEUT"
     except:
         return "NEUT"
