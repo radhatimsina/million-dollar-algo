@@ -1092,6 +1092,9 @@ app.index_string = '''
 
     /* Discover controls */
     .qs-discover-label{font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;padding:6px 0 2px;font-weight:600}
+    .qs-add-btn{font-size:9px;font-family:var(--mono);padding:2px 7px;border-radius:var(--r1);border:1px solid var(--line);background:var(--surface-2);color:var(--muted);cursor:pointer;white-space:nowrap;transition:background .15s,color .15s,border-color .15s}
+    .qs-add-btn:hover{background:var(--accent-soft);color:var(--accent);border-color:var(--accent)}
+    .qs-add-btn.added{background:var(--bull-soft);color:var(--bull);border-color:var(--bull)}
 
     /* Trade (Alpaca) panel */
     .qs-trade-warning{font-size:9px;color:var(--warn);padding:4px 10px 2px;line-height:1.5;font-style:italic}
@@ -1290,14 +1293,39 @@ def build_scanner_table(valid_results, selected_ticker=None):
             html.Td(r["volatility_regime"]),
             html.Td(html.Span(bb,  className=f"reg-chip {REG_CHIP.get(bb,'reg-neu')}")),
             html.Td(html.Span(sig, className=f"sig-chip {SIG_CHIP.get(sig,'sig-neut')}")),
+            html.Td(html.Button(
+                "+ Scanner",
+                id={"type": "add-to-scanner", "index": r["ticker"]},
+                n_clicks=0,
+                className="qs-add-btn",
+                title=f"Add {r['ticker']} to Scanner watchlist",
+            )),
         ], style={"background":"var(--accent-soft)" if sel else ""}))
+    buy_tickers  = [r["ticker"] for r in valid_results if r["algo_signal"] == "BUY"]
+    sell_tickers = [r["ticker"] for r in valid_results if r["algo_signal"] == "SELL"]
     return html.Div([
-        html.Div([html.Span("Scanner Output"),
-                  html.Span(f"{len(valid_results)}", className="badge")],
-                 className="qs-card-h"),
+        html.Div([
+            html.Span("Scanner Output"),
+            html.Span(f"{len(valid_results)}", className="badge"),
+            html.Div(className="qs-spacer"),
+            html.Button(
+                f"+ All BUY ({len(buy_tickers)})",
+                id={"type": "add-all-signals", "index": "BUY"},
+                n_clicks=0,
+                className="qs-add-btn",
+                style={"color":"var(--bull)","borderColor":"var(--bull)","marginRight":4},
+            ) if buy_tickers else html.Span(),
+            html.Button(
+                f"+ All SELL ({len(sell_tickers)})",
+                id={"type": "add-all-signals", "index": "SELL"},
+                n_clicks=0,
+                className="qs-add-btn",
+                style={"color":"var(--bear)","borderColor":"var(--bear)"},
+            ) if sell_tickers else html.Span(),
+        ], className="qs-card-h"),
         html.Div([html.Table([
             html.Thead(html.Tr([html.Th(h) for h in
-                ["Sym","Price","EMA-50","Hurst","Mode","Vol","Regime","Signal"]])),
+                ["Sym","Price","EMA-50","Hurst","Mode","Vol","Regime","Signal",""]])),
             html.Tbody(rows),
         ], className="qs-table")], style={"overflowX":"auto"}),
     ], className="qs-card")
@@ -2705,6 +2733,61 @@ def sltp_watcher(n, at_store, creds, sl_store, log):
 )
 def restore_ticker_input(stored):
     return stored or _saved_tickers
+
+
+# ── Add single ticker from Scanner to watchlist ───────────────────────────────
+
+@app.callback(
+    [Output("ticker-input", "value",  allow_duplicate=True),
+     Output("ticker-store", "data",   allow_duplicate=True)],
+    Input({"type": "add-to-scanner", "index": ALL}, "n_clicks"),
+    [State({"type": "add-to-scanner", "index": ALL}, "id"),
+     State("ticker-store", "data")],
+    prevent_initial_call=True,
+)
+def add_ticker_to_scanner(n_clicks_list, ids, current_tickers):
+    ctx = callback_context
+    if not ctx.triggered or not any(n for n in (n_clicks_list or []) if n):
+        raise dash.exceptions.PreventUpdate
+    try:
+        id_dict = json.loads(ctx.triggered[0]["prop_id"].rsplit(".", 1)[0])
+        ticker = id_dict["index"].upper()
+    except Exception:
+        raise dash.exceptions.PreventUpdate
+    existing = [t.strip().upper() for t in (current_tickers or "AAPL,MSFT,AMZN").split(",") if t.strip()]
+    if ticker not in existing:
+        existing.append(ticker)
+    new_val = ",".join(existing)
+    return new_val, new_val
+
+
+# ── Add all BUY or SELL tickers from Scanner to watchlist ────────────────────
+
+@app.callback(
+    [Output("ticker-input", "value",  allow_duplicate=True),
+     Output("ticker-store", "data",   allow_duplicate=True)],
+    Input({"type": "add-all-signals", "index": ALL}, "n_clicks"),
+    [State({"type": "add-all-signals", "index": ALL}, "id"),
+     State("scan-results-store", "data"),
+     State("ticker-store", "data")],
+    prevent_initial_call=True,
+)
+def add_all_signal_tickers(n_clicks_list, ids, scan_results, current_tickers):
+    ctx = callback_context
+    if not ctx.triggered or not any(n for n in (n_clicks_list or []) if n):
+        raise dash.exceptions.PreventUpdate
+    try:
+        id_dict = json.loads(ctx.triggered[0]["prop_id"].rsplit(".", 1)[0])
+        signal_type = id_dict["index"].upper()  # "BUY" or "SELL"
+    except Exception:
+        raise dash.exceptions.PreventUpdate
+    to_add = [item["ticker"] for item in (scan_results or []) if item.get("signal", "").upper() == signal_type]
+    existing = [t.strip().upper() for t in (current_tickers or "").split(",") if t.strip()]
+    for t in to_add:
+        if t not in existing:
+            existing.append(t)
+    new_val = ",".join(existing)
+    return new_val, new_val
 
 
 # ── Auto-trade toggle ──────────────────────────────────────────────────────────
