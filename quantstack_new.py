@@ -1118,6 +1118,47 @@ app.index_string = '''
     .qs-autolog-item.skip{color:var(--muted)}
     .qs-autolog-item.err{color:var(--bear)}
     .qs-autolog-wrap{border:1px solid var(--line);border-radius:var(--r2);margin:4px 10px;overflow:hidden;max-height:120px;overflow-y:auto}
+
+    /* ── Terminal trade panel ──────────────────────────────────────────────── */
+    .qs-terminal-header{background:var(--surface);border:1px solid var(--line);border-radius:var(--r3);padding:10px 14px}
+    .qs-terminal-metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:1px;background:var(--line);border-radius:var(--r2);overflow:hidden;margin-top:8px}
+    .qs-terminal-cell{background:var(--surface-2);padding:7px 10px;display:flex;flex-direction:column;gap:2px}
+    .qs-terminal-cell .tk{font-size:9px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted-2);font-weight:600}
+    .qs-terminal-cell .tv{font-family:var(--mono);font-size:13px;font-weight:700;color:var(--ink)}
+    .qs-terminal-cell .tv.bull{color:var(--bull)} .qs-terminal-cell .tv.bear{color:var(--bear)}
+    .qs-terminal-card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r3);overflow:hidden}
+    .tc-header{display:flex;align-items:center;gap:8px;padding:7px 12px;border-bottom:1px solid var(--line)}
+    .tc-title{font-size:10px;font-weight:700;font-family:var(--mono);color:var(--muted-2);text-transform:uppercase;letter-spacing:.08em}
+    .tc-badge{font-size:9px;font-family:var(--mono);background:var(--line);color:var(--muted);padding:1px 5px;border-radius:var(--r1)}
+    .tc-empty{padding:16px 12px;text-align:center;font-size:11px;color:var(--muted-2);font-family:var(--mono)}
+    .qs-score-ladder{display:flex;flex-direction:column}
+    .qs-score-head{display:grid;grid-template-columns:65px 1fr 42px 62px 76px;padding:4px 12px;font-size:9px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted-2);font-family:var(--mono);border-bottom:1px solid var(--line)}
+    .qs-score-row{display:grid;grid-template-columns:65px 1fr 42px 62px 76px;padding:7px 12px;border-bottom:1px solid var(--line);align-items:center}
+    .qs-score-row:last-child{border-bottom:none}
+    .qs-score-row:hover{background:var(--faint)}
+    .tl-sym{font-family:var(--mono);font-size:12px;font-weight:700;color:var(--ink)}
+    .tl-side{font-family:var(--mono);font-size:9px;font-weight:700;text-align:center}
+    .tl-side.bull{color:var(--bull)} .tl-side.bear{color:var(--bear)}
+    .tl-pct{font-family:var(--mono);font-size:11px;font-weight:600;text-align:right}
+    .tl-pct.bull{color:var(--bull)} .tl-pct.bear{color:var(--bear)}
+    .tl-pl{font-family:var(--mono);font-size:11px;font-weight:600;text-align:right}
+    .tl-pl.bull{color:var(--bull)} .tl-pl.bear{color:var(--bear)}
+    .qs-trade-tape{display:flex;flex-direction:column}
+    .qs-tape-row{display:grid;grid-template-columns:46px 14px 60px 36px 32px 1fr;gap:6px;padding:5px 12px;border-bottom:1px solid var(--line);align-items:center}
+    .qs-tape-row:last-child{border-bottom:none}
+    .qs-tape-row:hover{background:var(--faint)}
+    .tt-time{font-family:var(--mono);font-size:9px;color:var(--muted-2)}
+    .tt-dot{font-size:8px}
+    .tt-dot.tt-ok{color:var(--bull)} .tt-dot.tt-err{color:var(--bear)} .tt-dot.tt-pend{color:var(--warn)}
+    .tt-sym{font-family:var(--mono);font-size:11px;font-weight:700;color:var(--ink)}
+    .tt-side{font-family:var(--mono);font-size:9px;font-weight:700}
+    .tt-side.bull{color:var(--bull)} .tt-side.bear{color:var(--bear)}
+    .tt-qty{font-family:var(--mono);font-size:10px;color:var(--muted)}
+    .tt-status{font-family:var(--mono);font-size:9px;text-transform:uppercase;letter-spacing:.04em}
+    .tt-status.tt-ok{color:var(--bull)} .tt-status.tt-err{color:var(--bear)} .tt-status.tt-pend{color:var(--warn)}
+    .qs-app.dark .qs-terminal-header{background:var(--surface);border-color:var(--line)}
+    .qs-app.dark .qs-terminal-cell{background:var(--surface-2)}
+    .qs-app.dark .qs-terminal-card{background:var(--surface);border-color:var(--line)}
     .qs-autolog-h{font-size:9px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted-2);padding:4px 10px;font-weight:600;border-bottom:1px solid var(--line)}
     .qs-agent-bar{padding:4px 16px;border-bottom:1px solid var(--line);background:var(--surface-2);display:flex;align-items:center;gap:14px;font-family:var(--mono);font-size:10px;flex-wrap:wrap}
     .agent-dot{width:7px;height:7px;border-radius:50%;display:inline-block;margin-right:5px;vertical-align:middle}
@@ -2091,67 +2132,122 @@ def build_trade_center(creds):
             html.Div("Run: pip install alpaca-py", style={"fontFamily":"var(--mono)","fontSize":11,"color":"var(--muted)","marginTop":4}),
         ], className="qs-empty")
     try:
-        client = TradingClient(creds["key"], creds["secret"], paper=creds.get("paper", True))
-        account = client.get_account()
+        client    = TradingClient(creds["key"], creds["secret"], paper=creds.get("paper", True))
+        account   = client.get_account()
         positions = client.get_all_positions()
-        orders = list(client.get_orders(GetOrdersRequest(status=QueryOrderStatus.ALL)))[:10]
-        mode = "PAPER" if creds.get("paper", True) else "LIVE"
-        mode_color = "var(--accent)" if creds.get("paper", True) else "var(--bear)"
-        acct_strip = html.Div([
-            html.Span(f"● {mode}", style={"fontFamily":"var(--mono)","fontWeight":700,
-                                          "color":mode_color,"marginRight":16}),
-            html.Span(f"Portfolio  ${float(account.portfolio_value):,.2f}",
-                      style={"fontFamily":"var(--mono)","fontWeight":600,"marginRight":16}),
-            html.Span(f"Buying Power  ${float(account.buying_power):,.2f}",
-                      style={"fontFamily":"var(--mono)","color":"var(--muted)"}),
-        ], className="qs-trade-acct")
-        pos_rows = [html.Tr([
-            html.Td(p.symbol, className="sym"),
-            html.Td(str(p.qty), className="price"),
-            html.Td(f"${float(p.avg_entry_price):.2f}"),
-            html.Td(f"${float(p.current_price):.2f}", className="price"),
-            html.Td(f"${float(p.market_value):,.2f}"),
-            html.Td(f"${float(p.unrealized_pl):+,.2f}",
-                    className="td-bull" if float(p.unrealized_pl) >= 0 else "td-bear"),
-            html.Td(f"{float(p.unrealized_plpc)*100:+.2f}%",
-                    className="td-bull" if float(p.unrealized_plpc) >= 0 else "td-bear"),
-        ]) for p in positions]
+        orders    = list(client.get_orders(GetOrdersRequest(status=QueryOrderStatus.ALL)))[:15]
+
+        mode       = "PAPER" if creds.get("paper", True) else "LIVE"
+        mode_color = "#E3B341" if creds.get("paper", True) else "#F85149"
+
+        portfolio_val = float(account.portfolio_value)
+        buying_power  = float(account.buying_power)
+        equity        = float(account.equity)
+        last_equity   = float(account.last_equity)
+        day_pl        = equity - last_equity
+        day_pl_pct    = (day_pl / last_equity * 100) if last_equity else 0
+        total_upl     = sum(float(p.unrealized_pl) for p in positions)
+
+        # ── Terminal header metrics ──────────────────────────────────────
+        metrics_data = [
+            ("PORTFOLIO",  f"${portfolio_val:,.2f}", ""),
+            ("BUYING PWR", f"${buying_power:,.2f}",  ""),
+            ("DAY P&L",    f"${day_pl:+,.2f}",        "bull" if day_pl >= 0 else "bear"),
+            ("UNREALIZED", f"${total_upl:+,.2f}",     "bull" if total_upl >= 0 else "bear"),
+        ]
+        terminal_header = html.Div([
+            html.Div([
+                html.Span("●", style={"color": mode_color, "marginRight": 5, "fontSize": 9}),
+                html.Span(mode + " MODE", style={
+                    "color": mode_color, "fontFamily": "var(--mono)",
+                    "fontWeight": 700, "fontSize": 10, "letterSpacing": ".06em",
+                }),
+                html.Span(" · ALGO TRADING TERMINAL", style={
+                    "color": "var(--muted-2)", "fontFamily": "var(--mono)",
+                    "fontSize": 9, "letterSpacing": ".06em", "marginLeft": 6,
+                }),
+            ], style={"marginBottom": 8}),
+            html.Div([
+                html.Div([
+                    html.Div(k, className="tk"),
+                    html.Div(v, className=f"tv {c}".strip()),
+                ], className="qs-terminal-cell")
+                for k, v, c in metrics_data
+            ], className="qs-terminal-metrics"),
+        ], className="qs-terminal-header")
+
+        # ── Score Ladder (positions) ──────────────────────────────────────
+        def pos_bar(pl_pct):
+            pct_abs = abs(pl_pct) * 100
+            width   = min(pct_abs / 10 * 100, 100)
+            color   = "#3FB070" if pl_pct >= 0 else "#F85149"
+            return html.Div(
+                html.Div(style={"width": f"{width:.1f}%", "height": "4px",
+                                "background": color, "borderRadius": "2px",
+                                "transition": "width .3s"}),
+                style={"flex": 1, "background": "var(--line)", "borderRadius": "2px",
+                       "height": "4px", "margin": "0 10px", "alignSelf": "center"},
+            )
+
+        pos_rows = []
+        for p in positions:
+            upl    = float(p.unrealized_pl)
+            uplpc  = float(p.unrealized_plpc)
+            bull   = upl >= 0
+            side   = p.side.value.upper() if hasattr(p.side, "value") else str(p.side).upper()
+            is_long = "LONG" in side or "BUY" in side
+            pos_rows.append(html.Div([
+                html.Div(p.symbol, className="tl-sym"),
+                pos_bar(uplpc),
+                html.Div(side[:4], className="tl-side bull" if is_long else "tl-side bear"),
+                html.Div(f"{uplpc*100:+.2f}%", className="tl-pct bull" if bull else "tl-pct bear"),
+                html.Div(f"${upl:+,.2f}",       className="tl-pl bull"  if bull else "tl-pl bear"),
+            ], className="qs-score-row"))
+
         pos_card = html.Div([
-            html.Div([html.Span("Positions"),
-                      html.Span(str(len(positions)), className="badge")], className="qs-card-h"),
-            html.Div([html.Table([
-                html.Thead(html.Tr([html.Th(h) for h in
-                    ["Symbol","Qty","Avg Cost","Price","Mkt Value","P&L","P&L %"]])),
-                html.Tbody(pos_rows if pos_rows else [html.Tr([
-                    html.Td("No open positions", colSpan=7,
-                            style={"textAlign":"center","color":"var(--muted-2)","padding":"20px"})])]),
-            ], className="qs-table")], style={"overflowX":"auto"}),
-        ], className="qs-card")
-        ord_rows = [html.Tr([
-            html.Td(o.symbol, className="sym"),
-            html.Td(o.side.value.upper()),
-            html.Td(str(o.qty)),
-            html.Td(o.order_type.value if hasattr(o, 'order_type') else str(o.type)),
-            html.Td(o.status.value,
-                    className=("td-bull" if o.status.value in ("filled","partially_filled")
-                               else "td-bear" if o.status.value in ("canceled","rejected","expired")
-                               else "")),
-            html.Td(str(o.filled_qty or "—")),
-            html.Td(str(o.submitted_at)[:16] if o.submitted_at else "—"),
-        ]) for o in orders]
-        ord_card = html.Div([
-            html.Div([html.Span("Recent Orders"),
-                      html.Span("10", className="badge")], className="qs-card-h"),
-            html.Div([html.Table([
-                html.Thead(html.Tr([html.Th(h) for h in
-                    ["Symbol","Side","Qty","Type","Status","Filled","Time"]])),
-                html.Tbody(ord_rows if ord_rows else [html.Tr([
-                    html.Td("No orders", colSpan=7,
-                            style={"textAlign":"center","color":"var(--muted-2)","padding":"20px"})])]),
-            ], className="qs-table")], style={"overflowX":"auto"}),
-        ], className="qs-card")
-        return html.Div([acct_strip, pos_card, ord_card],
-                        style={"display":"flex","flexDirection":"column","gap":8,"padding":8})
+            html.Div([
+                html.Span("▸ POSITIONS", className="tc-title"),
+                html.Span(str(len(positions)), className="tc-badge"),
+            ], className="tc-header"),
+            html.Div([
+                html.Div(["SYMBOL", "", "SIDE", "P&L %", "P&L $"],
+                         className="qs-score-head"),
+            ] + (pos_rows if pos_rows else [html.Div("No open positions", className="tc-empty")]),
+            className="qs-score-ladder"),
+        ], className="qs-terminal-card")
+
+        # ── Trade Tape (orders) ───────────────────────────────────────────
+        tape_rows = []
+        for o in orders:
+            status = o.status.value if hasattr(o.status, "value") else str(o.status)
+            side   = o.side.value.upper() if hasattr(o.side, "value") else str(o.side).upper()
+            ts     = str(o.submitted_at)[11:16] if o.submitted_at else "——"
+            is_buy = "BUY" in side
+            s_cls  = ("tt-ok"   if status in ("filled", "partially_filled")
+                      else "tt-err"  if status in ("canceled", "rejected", "expired")
+                      else "tt-pend")
+            tape_rows.append(html.Div([
+                html.Div(ts, className="tt-time"),
+                html.Div("●", className=f"tt-dot {s_cls}"),
+                html.Div(o.symbol, className="tt-sym"),
+                html.Div(side[:4], className="tt-side bull" if is_buy else "tt-side bear"),
+                html.Div(str(o.qty or "—"), className="tt-qty"),
+                html.Div(status.upper(), className=f"tt-status {s_cls}"),
+            ], className="qs-tape-row"))
+
+        tape_card = html.Div([
+            html.Div([
+                html.Span("▸ TRADE TAPE", className="tc-title"),
+                html.Span(str(len(tape_rows)), className="tc-badge"),
+            ], className="tc-header"),
+            html.Div(tape_rows if tape_rows else [
+                html.Div("No recent orders", className="tc-empty")
+            ], className="qs-trade-tape"),
+        ], className="qs-terminal-card")
+
+        return html.Div([terminal_header, pos_card, tape_card],
+                        style={"display": "flex", "flexDirection": "column",
+                               "gap": 6, "padding": 8})
     except Exception as e:
         return html.Div([
             html.Div("◈", style={"fontSize":40,"color":"var(--bear)","lineHeight":1}),
