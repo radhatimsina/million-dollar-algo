@@ -809,7 +809,7 @@ app.index_string = '''
     ::-webkit-scrollbar-track{background:transparent}
 
     #root,._dash-loading{height:100%}
-    .qs-app{display:grid;grid-template-rows:44px 36px 1fr 22px;height:100vh;width:100vw;overflow:hidden}
+    .qs-app{display:grid;grid-template-rows:44px auto 36px 1fr 22px;height:100vh;width:100vw;overflow:hidden}
 
     /* Header */
     .qs-header{display:flex;align-items:center;background:var(--surface);border-bottom:1px solid var(--line);padding:0 14px;gap:12px;min-width:0}
