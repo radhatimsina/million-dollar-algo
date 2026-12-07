@@ -2319,9 +2319,13 @@ def update_autotrade_log(log):
     items = []
     for entry in reversed(log[-20:]):
         cls = "qs-autolog-item " + entry.get("status", "skip")
+        reason = entry.get("reason", "")
         items.append(html.Div(className=cls, children=[
-            html.Span(entry.get("msg", "")),
-            html.Span(entry.get("ts", ""), style={"opacity":".6"}),
+            html.Div(style={"display":"flex","justifyContent":"space-between"}, children=[
+                html.Span(entry.get("msg", ""), style={"fontWeight":"600"}),
+                html.Span(entry.get("ts", ""), style={"opacity":".6"}),
+            ]),
+            html.Div(reason, style={"fontSize":"9px","opacity":".7","marginTop":"1px"}) if reason else None,
         ]))
     return html.Div([
         html.Div("Auto-Trade Log", className="qs-autolog-h"),
@@ -2374,11 +2378,24 @@ def auto_trade(scan_results, at_store, creds, existing_log):
             signal = item.get("signal", "").upper()
             price  = float(item.get("price", 0))
 
+            # build reason string from cached analysis
+            cached = _scan_cache.get(ticker, {})
+            reason_parts = []
+            bb  = cached.get("bull_bear_regime", "")
+            vr  = cached.get("volatility_regime", "")
+            hi  = cached.get("hurst_interpretation", "")
+            ema = cached.get("50_ema_status", "")
+            if bb:  reason_parts.append(bb)
+            if vr:  reason_parts.append(vr)
+            if hi:  reason_parts.append(hi)
+            if ema: reason_parts.append(f"EMA {ema}")
+            reason = " · ".join(reason_parts) if reason_parts else "HMM signal"
+
             if signal == "BUY" and mode in ("buy_sell", "buy_only"):
                 cost = price * qty
                 if bp < cost:
-                    log.append({"msg": f"SKIP {ticker} BUY — insufficient bp (${bp:.0f} < ${cost:.0f})",
-                                "status": "skip", "ts": ts})
+                    log.append({"msg": f"SKIP {ticker} BUY — bp ${bp:.0f} < ${cost:.0f}",
+                                "reason": reason, "status": "skip", "ts": ts})
                     continue
                 try:
                     req = MarketOrderRequest(symbol=ticker, qty=qty,
@@ -2388,15 +2405,15 @@ def auto_trade(scan_results, at_store, creds, existing_log):
                     bp -= cost
                     placed += 1
                     log.append({"msg": f"BUY {qty}×{ticker} @ ~${price:.2f}",
-                                "status": "ok", "ts": ts})
+                                "reason": reason, "status": "ok", "ts": ts})
                 except Exception as e:
                     log.append({"msg": f"ERR {ticker} BUY: {str(e)[:40]}",
-                                "status": "err", "ts": ts})
+                                "reason": reason, "status": "err", "ts": ts})
 
             elif signal == "SELL" and mode in ("buy_sell", "sell_only"):
                 if ticker not in positions:
                     log.append({"msg": f"SKIP {ticker} SELL — no position",
-                                "status": "skip", "ts": ts})
+                                "reason": reason, "status": "skip", "ts": ts})
                     continue
                 sell_qty = min(qty, int(positions[ticker]))
                 if sell_qty <= 0:
@@ -2408,10 +2425,10 @@ def auto_trade(scan_results, at_store, creds, existing_log):
                     client.submit_order(req)
                     placed += 1
                     log.append({"msg": f"SELL {sell_qty}×{ticker} @ ~${price:.2f}",
-                                "status": "ok", "ts": ts})
+                                "reason": reason, "status": "ok", "ts": ts})
                 except Exception as e:
                     log.append({"msg": f"ERR {ticker} SELL: {str(e)[:40]}",
-                                "status": "err", "ts": ts})
+                                "reason": reason, "status": "err", "ts": ts})
 
     except Exception as e:
         log.append({"msg": f"Auto-trade error: {str(e)[:60]}", "status": "err", "ts": ts})
