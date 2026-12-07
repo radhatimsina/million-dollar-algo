@@ -1233,6 +1233,93 @@ app.index_string = '''
     @keyframes qdot{0%,100%{opacity:1}50%{opacity:.25}}
     .qs-agent-pill{color:var(--muted-2);letter-spacing:.04em}
     .qs-agent-pill b{color:var(--ink);font-weight:700}
+
+    /* ── Row entry animations ───────────────────────────────────────────────── */
+    @keyframes rowSlideIn{
+      from{opacity:0;transform:translateX(-18px)}
+      to  {opacity:1;transform:translateX(0)}
+    }
+    @keyframes rowFadeUp{
+      from{opacity:0;transform:translateY(10px)}
+      to  {opacity:1;transform:translateY(0)}
+    }
+    @keyframes flashBull{
+      0%  {background:transparent}
+      30% {background:rgba(34,197,94,.18)}
+      100%{background:transparent}
+    }
+    @keyframes flashBear{
+      0%  {background:transparent}
+      30% {background:rgba(248,81,73,.15)}
+      100%{background:transparent}
+    }
+    @keyframes flashWarn{
+      0%  {background:transparent}
+      30% {background:rgba(245,158,11,.15)}
+      100%{background:transparent}
+    }
+    @keyframes pulseGlow{
+      0%  {box-shadow:none}
+      40% {box-shadow:0 0 0 2px var(--accent)}
+      100%{box-shadow:none}
+    }
+
+    /* Score ladder rows — slide in from left, stagger via nth-child */
+    .qs-score-row{
+      animation: rowSlideIn .35s cubic-bezier(.22,.68,0,1.2) both;
+    }
+    .qs-score-row:nth-child(1){animation-delay:.04s}
+    .qs-score-row:nth-child(2){animation-delay:.09s}
+    .qs-score-row:nth-child(3){animation-delay:.14s}
+    .qs-score-row:nth-child(4){animation-delay:.19s}
+    .qs-score-row:nth-child(5){animation-delay:.24s}
+    .qs-score-row:nth-child(6){animation-delay:.29s}
+    .qs-score-row:nth-child(7){animation-delay:.34s}
+    .qs-score-row:nth-child(8){animation-delay:.39s}
+
+    /* Trade tape rows — fade up, stagger */
+    .qs-tape-row{
+      animation: rowFadeUp .3s cubic-bezier(.22,.68,0,1.2) both;
+    }
+    .qs-tape-row:nth-child(1){animation-delay:.02s}
+    .qs-tape-row:nth-child(2){animation-delay:.07s}
+    .qs-tape-row:nth-child(3){animation-delay:.12s}
+    .qs-tape-row:nth-child(4){animation-delay:.17s}
+    .qs-tape-row:nth-child(5){animation-delay:.22s}
+    .qs-tape-row:nth-child(6){animation-delay:.27s}
+    .qs-tape-row:nth-child(7){animation-delay:.32s}
+    .qs-tape-row:nth-child(8){animation-delay:.37s}
+
+    /* Color flash on tape rows by order status */
+    .qs-tape-row.tt-row-ok  {animation: rowFadeUp .3s cubic-bezier(.22,.68,0,1.2) both, flashBull 1.4s .3s ease-out both}
+    .qs-tape-row.tt-row-err {animation: rowFadeUp .3s cubic-bezier(.22,.68,0,1.2) both, flashBear 1.4s .3s ease-out both}
+    .qs-tape-row.tt-row-pend{animation: rowFadeUp .3s cubic-bezier(.22,.68,0,1.2) both, flashWarn 1.4s .3s ease-out both}
+
+    /* Auto-trade log items — fade up */
+    .qs-autolog-item{
+      animation: rowFadeUp .28s ease both;
+    }
+    .qs-autolog-item.ok  {animation: rowFadeUp .28s ease both, flashBull 1.6s .25s ease-out both}
+    .qs-autolog-item.err {animation: rowFadeUp .28s ease both, flashBear 1.6s .25s ease-out both}
+
+    /* Metric cell value change pulse */
+    .qs-terminal-cell.updated{animation: pulseGlow .9s ease both}
+
+    /* Scanner table rows — fade in staggered */
+    .qs-table tbody tr{
+      animation: rowFadeUp .28s cubic-bezier(.22,.68,0,1.2) both;
+    }
+    .qs-table tbody tr:nth-child(1){animation-delay:.03s}
+    .qs-table tbody tr:nth-child(2){animation-delay:.07s}
+    .qs-table tbody tr:nth-child(3){animation-delay:.11s}
+    .qs-table tbody tr:nth-child(4){animation-delay:.15s}
+    .qs-table tbody tr:nth-child(5){animation-delay:.19s}
+    .qs-table tbody tr:nth-child(6){animation-delay:.23s}
+    .qs-table tbody tr:nth-child(7){animation-delay:.27s}
+    .qs-table tbody tr:nth-child(8){animation-delay:.31s}
+    .qs-table tbody tr:nth-child(9){animation-delay:.35s}
+    .qs-table tbody tr:nth-child(10){animation-delay:.39s}
+    .qs-table tbody tr:nth-child(n+11){animation-delay:.43s}
   </style>
 </head>
 <body>
@@ -2338,6 +2425,9 @@ def build_trade_center(creds):
             s_cls  = ("tt-ok"   if status in ("filled", "partially_filled")
                       else "tt-err"  if status in ("canceled", "rejected", "expired")
                       else "tt-pend")
+            row_flash = ("tt-row-ok"   if s_cls == "tt-ok"
+                         else "tt-row-err"  if s_cls == "tt-err"
+                         else "tt-row-pend")
             tape_rows.append(html.Div([
                 html.Div(ts, className="tt-time"),
                 html.Div("●", className=f"tt-dot {s_cls}"),
@@ -2345,7 +2435,7 @@ def build_trade_center(creds):
                 html.Div(side[:4], className="tt-side bull" if is_buy else "tt-side bear"),
                 html.Div(str(o.qty or "—"), className="tt-qty"),
                 html.Div(status.upper(), className=f"tt-status {s_cls}"),
-            ], className="qs-tape-row"))
+            ], className=f"qs-tape-row {row_flash}"))
 
         tape_card = html.Div([
             html.Div([
