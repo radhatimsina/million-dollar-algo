@@ -35,6 +35,69 @@ try:
 except ImportError:
     HAS_ALPACA = False
 
+try:
+    from alpaca.data.historical import StockHistoricalDataClient
+    from alpaca.data.requests import StockBarsRequest, StockLatestQuoteRequest
+    from alpaca.data.timeframe import TimeFrame
+    HAS_ALPACA_DATA = True
+except ImportError:
+    HAS_ALPACA_DATA = False
+
+# Populated by connect_alpaca callback when user enters valid keys
+_alpaca_data_creds: dict = {}
+
+_PERIOD_DAYS = {"1mo":30,"3mo":90,"6mo":180,"1y":365,"2y":730,"5y":1825}
+
+
+def get_stock_bars(ticker: str, period: str = "1y") -> "pd.DataFrame":
+    """Return OHLCV DataFrame. Uses Alpaca real-time if keys set, else yfinance."""
+    import datetime as _dt
+    if _alpaca_data_creds.get("key") and HAS_ALPACA_DATA:
+        try:
+            days  = _PERIOD_DAYS.get(period, 365)
+            start = _dt.datetime.utcnow() - _dt.timedelta(days=days)
+            dc    = StockHistoricalDataClient(
+                        _alpaca_data_creds["key"], _alpaca_data_creds["secret"])
+            req   = StockBarsRequest(symbol_or_symbols=ticker,
+                                     timeframe=TimeFrame.Day, start=start)
+            df = dc.get_stock_bars(req).df
+            if isinstance(df.index, pd.MultiIndex):
+                df = df.xs(ticker, level=0)
+            df.index = pd.to_datetime(df.index, utc=True).tz_localize(None)
+            df = df.rename(columns={"open":"Open","high":"High","low":"Low",
+                                    "close":"Close","volume":"Volume"})
+            return df[["Open","High","Low","Close","Volume"]].dropna()
+        except Exception:
+            pass  # fall through to yfinance
+    return _fix_yf(yf.download(ticker, period=period, progress=False))
+
+
+def get_latest_price(ticker: str) -> float:
+    """Return latest price. Uses Alpaca real-time if keys set, else yfinance."""
+    if _alpaca_data_creds.get("key") and HAS_ALPACA_DATA:
+        try:
+            dc  = StockHistoricalDataClient(
+                      _alpaca_data_creds["key"], _alpaca_data_creds["secret"])
+            req = StockLatestQuoteRequest(symbol_or_symbols=ticker)
+            q   = dc.get_stock_latest_quote(req)[ticker]
+            bid, ask = float(q.bid_price or 0), float(q.ask_price or 0)
+            if bid > 0 and ask > 0:
+                return (bid + ask) / 2
+            return ask or bid or 0.0
+        except Exception:
+            pass
+    try:
+        return float(yf.Ticker(ticker).fast_info.last_price)
+    except Exception:
+        return 0.0
+
+
+def data_source_label() -> str:
+    """Return short label shown in the UI."""
+    if _alpaca_data_creds.get("key") and HAS_ALPACA_DATA:
+        return "Alpaca RT"
+    return "Yahoo 15m"
+
 warnings.filterwarnings("ignore")
 
 # ── Persisted settings (survives app close/reopen) ────────────────────────────
@@ -176,14 +239,14 @@ def _fix_yf(data):
     return data
 
 def _dl(ticker, period):
-    return _fix_yf(yf.download(ticker, period=period, progress=False))
+    return get_stock_bars(ticker, period)
 
 # ── Analysis engine ───────────────────────────────────────────────────────────
 
 class StockRiskAnalyzer:
     def __init__(self, ticker):
         self.ticker = ticker
-        self.data = _fix_yf(yf.download(ticker, period="1y", progress=False))
+        self.data = get_stock_bars(ticker, "1y")
         self.data['LogReturn'] = np.log(self.data['Close'] / self.data['Close'].shift(1))
         self.data = self.data.dropna()
 
@@ -208,8 +271,8 @@ class StockRiskAnalyzer:
 
 def verify_ticker(ticker):
     try:
-        return not yf.download(ticker, period="1d", progress=False).empty
-    except:
+        return not get_stock_bars(ticker, "1mo").empty
+    except Exception:
         return False
 
 
@@ -1899,12 +1962,11 @@ def correlation_vs_spy(_, ticker_raw):
 
     ticker = ticker_raw.strip().upper()
     try:
-        raw = yf.download([ticker, "SPY"], period="1y", progress=False)
-        # Multi-ticker download always returns MultiIndex; grab Close level
-        if isinstance(raw.columns, pd.MultiIndex):
-            closes = raw["Close"]
-        else:
-            closes = raw[["Close"]].rename(columns={"Close": ticker})
+        df_tick = get_stock_bars(ticker, "1y")[["Close"]]
+        df_spy  = get_stock_bars("SPY",   "1y")[["Close"]]
+        df_tick.columns = [ticker]
+        df_spy.columns  = ["SPY"]
+        closes = df_tick.join(df_spy, how="inner")
 
         if ticker not in closes.columns or "SPY" not in closes.columns:
             return html.Div(f"Ticker '{ticker}' not found.", className="qs-calc-hint")
@@ -2191,6 +2253,8 @@ def connect_alpaca(n, key, secret, mode, current_creds):
         client = TradingClient(key.strip(), secret.strip(), paper=paper)
         account = client.get_account()
         creds = {"key": key.strip(), "secret": secret.strip(), "paper": paper}
+        global _alpaca_data_creds
+        _alpaca_data_creds = {"key": key.strip(), "secret": secret.strip()}
         status = html.Div([
             html.Div(f"✓ Connected · {'Paper' if paper else 'LIVE'}",
                      style={"color":"var(--bull)","fontWeight":600,"fontSize":11,
@@ -2207,6 +2271,8 @@ def connect_alpaca(n, key, secret, mode, current_creds):
                      style={"color":"var(--bear)","fontWeight":600,"fontSize":11}),
             html.Div(str(e)[:100], style={"fontSize":10,"color":"var(--muted)","marginTop":2}),
         ], className="qs-trade-status error")
+        global _alpaca_data_creds
+        _alpaca_data_creds = {}
         return status, {"key":"","secret":"","paper":True}
 
 
@@ -2320,6 +2386,8 @@ def render_agent_bar(_, agent, at):
             html.Span(f"{ms['et']}", className="qs-agent-pill"),
             html.Span(["● ",ms["label"]], className="qs-agent-pill",
                       style={"color": "#22c55e" if ms["is_open"] else "#f59e0b"}),
+            html.Span(data_source_label(), className="qs-agent-pill",
+                      style={"color": "#22c55e" if _alpaca_data_creds.get("key") else "var(--muted)"}),
         ], className="qs-agent-bar")
 
     state = agent.get("state", "idle")
@@ -2337,6 +2405,8 @@ def render_agent_bar(_, agent, at):
     pills.append(html.Span(ms["et"], className="qs-agent-pill"))
     pills.append(html.Span(["● ", ms["label"]], className="qs-agent-pill",
                            style={"color": "#22c55e" if ms["is_open"] else "#f59e0b"}))
+    pills.append(html.Span(data_source_label(), className="qs-agent-pill",
+                           style={"color": "#22c55e" if _alpaca_data_creds.get("key") else "var(--muted)"}))
 
     label = {"idle":"IDLE","scanning":"SCANNING","waiting":"WAITING"}.get(state, state.upper())
     return html.Div([
