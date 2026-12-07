@@ -2243,12 +2243,12 @@ def connect_alpaca(n, key, secret, mode, current_creds):
     if not HAS_ALPACA:
         return html.Div("alpaca-py not installed. Add it to requirements.txt and redeploy.",
                         className="qs-calc-hint"), no_update
+    global _alpaca_data_creds
     paper = (mode == "paper")
     try:
         client = TradingClient(key.strip(), secret.strip(), paper=paper)
         account = client.get_account()
         creds = {"key": key.strip(), "secret": secret.strip(), "paper": paper}
-        global _alpaca_data_creds
         _alpaca_data_creds = {"key": key.strip(), "secret": secret.strip()}
         status = html.Div([
             html.Div(f"✓ Connected · {'Paper' if paper else 'LIVE'}",
@@ -2266,7 +2266,6 @@ def connect_alpaca(n, key, secret, mode, current_creds):
                      style={"color":"var(--bear)","fontWeight":600,"fontSize":11}),
             html.Div(str(e)[:100], style={"fontSize":10,"color":"var(--muted)","marginTop":2}),
         ], className="qs-trade-status error")
-        global _alpaca_data_creds
         _alpaca_data_creds = {}
         return status, {"key":"","secret":"","paper":True}
 
