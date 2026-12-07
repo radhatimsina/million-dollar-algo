@@ -46,11 +46,58 @@ except ImportError:
 # Populated by connect_alpaca callback when user enters valid keys
 _alpaca_data_creds: dict = {}
 
+# Populated by connect_av callback when user enters a valid Alpha Vantage key
+_av_key: str = ""
+
 _PERIOD_DAYS = {"1mo":30,"3mo":90,"6mo":180,"1y":365,"2y":730,"5y":1825}
 
 
+def _get_bars_alphavantage(ticker: str, period: str) -> "pd.DataFrame":
+    """Fetch daily OHLCV from Alpha Vantage (free tier, 25 req/day)."""
+    import datetime as _dt, requests as _req
+    outputsize = "full" if _PERIOD_DAYS.get(period, 365) > 100 else "compact"
+    url = (f"https://www.alphavantage.co/query"
+           f"?function=TIME_SERIES_DAILY_ADJUSTED"
+           f"&symbol={ticker}&outputsize={outputsize}"
+           f"&apikey={_av_key}")
+    r = _req.get(url, timeout=10)
+    r.raise_for_status()
+    data = r.json().get("Time Series (Daily)", {})
+    if not data:
+        raise ValueError("No data returned from Alpha Vantage")
+    rows = []
+    cutoff = _dt.date.today() - _dt.timedelta(days=_PERIOD_DAYS.get(period, 365))
+    for date_str, v in data.items():
+        d = _dt.date.fromisoformat(date_str)
+        if d < cutoff:
+            continue
+        rows.append({
+            "Date":   pd.Timestamp(date_str),
+            "Open":   float(v["1. open"]),
+            "High":   float(v["2. high"]),
+            "Low":    float(v["3. low"]),
+            "Close":  float(v["5. adjusted close"]),
+            "Volume": float(v["6. volume"]),
+        })
+    if not rows:
+        raise ValueError("Empty result from Alpha Vantage")
+    df = pd.DataFrame(rows).set_index("Date").sort_index()
+    return df[["Open","High","Low","Close","Volume"]].dropna()
+
+
+def _get_latest_price_alphavantage(ticker: str) -> float:
+    """Fetch latest quote from Alpha Vantage Global Quote endpoint."""
+    import requests as _req
+    url = (f"https://www.alphavantage.co/query"
+           f"?function=GLOBAL_QUOTE&symbol={ticker}&apikey={_av_key}")
+    r = _req.get(url, timeout=8)
+    r.raise_for_status()
+    price_str = r.json().get("Global Quote", {}).get("05. price", "")
+    return float(price_str) if price_str else 0.0
+
+
 def get_stock_bars(ticker: str, period: str = "1y") -> "pd.DataFrame":
-    """Return OHLCV DataFrame. Uses Alpaca real-time if keys set, else yfinance."""
+    """Return OHLCV DataFrame. Priority: Alpaca RT → Alpha Vantage → yfinance."""
     import datetime as _dt
     if _alpaca_data_creds.get("key") and HAS_ALPACA_DATA:
         try:
@@ -68,12 +115,17 @@ def get_stock_bars(ticker: str, period: str = "1y") -> "pd.DataFrame":
                                     "close":"Close","volume":"Volume"})
             return df[["Open","High","Low","Close","Volume"]].dropna()
         except Exception:
+            pass  # fall through
+    if _av_key:
+        try:
+            return _get_bars_alphavantage(ticker, period)
+        except Exception:
             pass  # fall through to yfinance
     return _fix_yf(yf.download(ticker, period=period, progress=False))
 
 
 def get_latest_price(ticker: str) -> float:
-    """Return latest price. Uses Alpaca real-time if keys set, else yfinance."""
+    """Return latest price. Priority: Alpaca RT → Alpha Vantage → yfinance."""
     if _alpaca_data_creds.get("key") and HAS_ALPACA_DATA:
         try:
             dc  = StockHistoricalDataClient(
@@ -86,6 +138,13 @@ def get_latest_price(ticker: str) -> float:
             return ask or bid or 0.0
         except Exception:
             pass
+    if _av_key:
+        try:
+            p = _get_latest_price_alphavantage(ticker)
+            if p > 0:
+                return p
+        except Exception:
+            pass
     try:
         return float(yf.Ticker(ticker).fast_info.last_price)
     except Exception:
@@ -96,6 +155,8 @@ def data_source_label() -> str:
     """Return short label shown in the UI."""
     if _alpaca_data_creds.get("key") and HAS_ALPACA_DATA:
         return "Alpaca RT"
+    if _av_key:
+        return "AlphaVantage"
     return "Yahoo 15m"
 
 warnings.filterwarnings("ignore")
@@ -1472,6 +1533,7 @@ app.layout = html.Div([
     dcc.Store(id="active-tab",      data="scanner",     storage_type="local"),
     dcc.Store(id="ticker-store",    data=_saved_tickers, storage_type="local"),
     dcc.Store(id="alpaca-creds-store",   data={"key":"","secret":"","paper":True}, storage_type="local"),
+    dcc.Store(id="av-creds-store",       data={"key":""},                          storage_type="local"),
     dcc.Store(id="scan-results-store",   data=None,                               storage_type="session"),
     dcc.Store(id="autotrade-store",      data={"enabled":False,"qty":1,"max_trades":3,"mode":"buy_sell",
                                                "scan_interval":15,"discover_mode":"momentum","discover_max":10,
@@ -1586,6 +1648,28 @@ app.layout = html.Div([
                                 className="qs-btn-primary"),
                 ], className="qs-field-block"),
                 html.Div(id="alpaca-connection-status"),
+
+                # ── Alpha Vantage market data ─────────────────────────────
+                html.Div("Alpha Vantage (Market Data)", className="qs-section-h",
+                         style={"borderTop":"1px solid var(--line)","marginTop":10,"paddingTop":8}),
+                html.Div("Free real-time & historical data (25 req/day on free tier).",
+                         className="qs-trade-warning",
+                         style={"background":"var(--accent-soft)","color":"var(--accent)","borderColor":"var(--accent)"}),
+                html.Div([
+                    html.Span("AV API Key", className="qs-label"),
+                    dcc.Input(id="av-key", type="password",
+                              placeholder="Enter Alpha Vantage API key",
+                              className="qs-input", debounce=True),
+                ], className="qs-field-block"),
+                html.Div([
+                    html.Button("Connect AV", id="av-connect-btn", n_clicks=0,
+                                className="qs-btn-primary"),
+                    html.Button("Disconnect", id="av-disconnect-btn", n_clicks=0,
+                                className="qs-btn-secondary",
+                                style={"marginLeft":6}),
+                ], className="qs-field-block"),
+                html.Div(id="av-connection-status"),
+
                 # Account summary strip — populated after connect / tab switch
                 html.Div(id="trade-account-strip"),
                 html.Div("Quick Order", className="qs-section-h",
@@ -2461,6 +2545,78 @@ def restore_alpaca_fields(creds):
                     style={"fontSize":10,"color":"var(--muted)","padding":"4px 10px",
                            "fontFamily":"var(--mono)"})
     return creds.get("key",""), creds.get("secret",""), mode, hint
+
+
+# ── Alpha Vantage connect / disconnect ───────────────────────────────────────
+
+@app.callback(
+    [Output("av-connection-status", "children", allow_duplicate=True),
+     Output("av-creds-store", "data", allow_duplicate=True)],
+    [Input("av-connect-btn", "n_clicks"),
+     Input("av-disconnect-btn", "n_clicks")],
+    State("av-key", "value"),
+    prevent_initial_call=True,
+)
+def connect_av(n_conn, n_disc, key):
+    global _av_key
+    ctx = callback_context
+    if not ctx.triggered:
+        raise dash.exceptions.PreventUpdate
+    trigger = ctx.triggered[0]["prop_id"].split(".")[0]
+    if trigger == "av-disconnect-btn":
+        _av_key = ""
+        msg = html.Div("Disconnected.", style={"fontSize":10,"color":"var(--muted)",
+                                               "fontFamily":"var(--mono)","padding":"4px 10px"})
+        return msg, {"key": ""}
+    if not key or not key.strip():
+        return html.Div("Enter your Alpha Vantage API key.",
+                        className="qs-calc-hint"), dash.no_update
+    import requests as _req
+    try:
+        url = (f"https://www.alphavantage.co/query"
+               f"?function=GLOBAL_QUOTE&symbol=IBM&apikey={key.strip()}")
+        r = _req.get(url, timeout=8)
+        r.raise_for_status()
+        data = r.json()
+        if "Global Quote" not in data:
+            raise ValueError(data.get("Note") or data.get("Information") or "Invalid key or rate limit")
+        price_str = data["Global Quote"].get("05. price", "")
+        if not price_str:
+            raise ValueError("Empty quote — key may be invalid or rate-limited")
+        _av_key = key.strip()
+        status = html.Div([
+            html.Div("✓ Alpha Vantage connected",
+                     style={"color":"var(--bull)","fontWeight":600,"fontSize":11,
+                            "fontFamily":"var(--mono)"}),
+            html.Div("Real-time & historical data active (25 req/day free tier)",
+                     style={"fontSize":10,"color":"var(--muted)","marginTop":2}),
+        ])
+        return status, {"key": key.strip()}
+    except Exception as e:
+        _av_key = ""
+        err = html.Div([
+            html.Div("✗ Alpha Vantage connection failed",
+                     style={"color":"var(--bear)","fontWeight":600,"fontSize":11}),
+            html.Div(str(e)[:120], style={"fontSize":10,"color":"var(--muted)","marginTop":2}),
+        ])
+        return err, {"key": ""}
+
+
+@app.callback(
+    [Output("av-key",               "value"),
+     Output("av-connection-status", "children", allow_duplicate=True)],
+    Input("av-creds-store", "data"),
+    prevent_initial_call='initial_duplicate',
+)
+def restore_av_fields(creds):
+    global _av_key
+    if not creds or not creds.get("key"):
+        return "", html.Div()
+    _av_key = creds["key"]
+    hint = html.Div("🔑 AV key restored — data source: AlphaVantage",
+                    style={"fontSize":10,"color":"var(--muted)","padding":"4px 10px",
+                           "fontFamily":"var(--mono)"})
+    return creds["key"], hint
 
 
 @app.callback(
