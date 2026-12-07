@@ -159,6 +159,28 @@ def data_source_label() -> str:
         return "AlphaVantage"
     return "Yahoo 15m"
 
+
+def _data_source_pill():
+    """Colored status pill for the agent bar showing active data source."""
+    if _alpaca_data_creds.get("key") and HAS_ALPACA_DATA:
+        return html.Span([
+            html.Span("●", style={"color":"#22c55e","marginRight":4}),
+            "Alpaca RT",
+        ], className="qs-agent-pill", style={"color":"#22c55e"})
+    if _av_key:
+        return html.Span([
+            html.Span("●", style={"color":"#818cf8","marginRight":4}),
+            "AlphaVantage",
+        ], className="qs-agent-pill",
+           style={"color":"#818cf8",
+                  "border":"1px solid rgba(129,140,248,.35)",
+                  "borderRadius":"3px","padding":"1px 6px",
+                  "background":"rgba(129,140,248,.08)"})
+    return html.Span([
+        html.Span("●", style={"color":"#f59e0b","marginRight":4}),
+        "Yahoo 15m",
+    ], className="qs-agent-pill", style={"color":"var(--muted)"})
+
 warnings.filterwarnings("ignore")
 
 # ── Persisted settings (survives app close/reopen) ────────────────────────────
@@ -2756,8 +2778,7 @@ def render_agent_bar(_, agent, at):
             html.Span(f"{ms['et']}", className="qs-agent-pill"),
             html.Span(["● ",ms["label"]], className="qs-agent-pill",
                       style={"color": "#22c55e" if ms["is_open"] else "#f59e0b"}),
-            html.Span(data_source_label(), className="qs-agent-pill",
-                      style={"color": "#22c55e" if _alpaca_data_creds.get("key") else "var(--muted)"}),
+            _data_source_pill(),
         ], className="qs-agent-bar")
 
     state = agent.get("state", "idle")
@@ -2775,8 +2796,7 @@ def render_agent_bar(_, agent, at):
     pills.append(html.Span(ms["et"], className="qs-agent-pill"))
     pills.append(html.Span(["● ", ms["label"]], className="qs-agent-pill",
                            style={"color": "#22c55e" if ms["is_open"] else "#f59e0b"}))
-    pills.append(html.Span(data_source_label(), className="qs-agent-pill",
-                           style={"color": "#22c55e" if _alpaca_data_creds.get("key") else "var(--muted)"}))
+    pills.append(_data_source_pill())
 
     label = {"idle":"IDLE","scanning":"SCANNING","waiting":"WAITING"}.get(state, state.upper())
     return html.Div([
