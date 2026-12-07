@@ -81,6 +81,46 @@ def _cached(store, key, ttl, fn):
     return result
 
 
+# ── Market hours helper ───────────────────────────────────────────────────────
+
+def market_status():
+    """Return NYSE market status as a dict."""
+    import datetime as _dt
+    utc_now = _dt.datetime.utcnow()
+    # Approximate ET (DST: Mar–Nov = UTC-4, else UTC-5)
+    is_dst = 3 <= utc_now.month <= 10
+    et_now  = utc_now + _dt.timedelta(hours=-4 if is_dst else -5)
+    weekday = et_now.weekday()  # 0=Mon … 6=Sun
+
+    def _fmt(td):
+        s = int(td.total_seconds())
+        return f"{s//3600}h {(s%3600)//60}m"
+
+    if weekday >= 5:
+        days = 7 - weekday
+        nxt  = (et_now + _dt.timedelta(days=days)).replace(
+                 hour=9, minute=30, second=0, microsecond=0)
+        return {"is_open": False, "label": f"Weekend · opens Mon in {_fmt(nxt-et_now)}",
+                "dot": "waiting", "et": et_now.strftime("%H:%M ET")}
+
+    open_t  = et_now.replace(hour=9,  minute=30, second=0, microsecond=0)
+    close_t = et_now.replace(hour=16, minute=0,  second=0, microsecond=0)
+
+    if et_now < open_t:
+        return {"is_open": False, "label": f"Pre-market · opens in {_fmt(open_t-et_now)}",
+                "dot": "waiting", "et": et_now.strftime("%H:%M ET")}
+    if et_now > close_t:
+        nxt = et_now + _dt.timedelta(days=1)
+        while nxt.weekday() >= 5:
+            nxt += _dt.timedelta(days=1)
+        nxt = nxt.replace(hour=9, minute=30, second=0, microsecond=0)
+        return {"is_open": False, "label": f"After hours · opens in {_fmt(nxt-et_now)}",
+                "dot": "waiting", "et": et_now.strftime("%H:%M ET")}
+
+    return {"is_open": True, "label": f"Market open · closes in {_fmt(close_t-et_now)}",
+            "dot": "open", "et": et_now.strftime("%H:%M ET")}
+
+
 # ── Discover scan modes ───────────────────────────────────────────────────────
 
 DISCOVER_MODES = {
@@ -1010,6 +1050,15 @@ app.index_string = '''
     .qs-autolog-item.err{color:var(--bear)}
     .qs-autolog-wrap{border:1px solid var(--line);border-radius:var(--r2);margin:4px 10px;overflow:hidden;max-height:120px;overflow-y:auto}
     .qs-autolog-h{font-size:9px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted-2);padding:4px 10px;font-weight:600;border-bottom:1px solid var(--line)}
+    .qs-agent-bar{padding:4px 16px;border-bottom:1px solid var(--line);background:var(--surface-2);display:flex;align-items:center;gap:14px;font-family:var(--mono);font-size:10px;flex-wrap:wrap}
+    .agent-dot{width:7px;height:7px;border-radius:50%;display:inline-block;margin-right:5px;vertical-align:middle}
+    .agent-dot.open{background:#22c55e;box-shadow:0 0 6px #22c55e88}
+    .agent-dot.scanning{background:#22c55e;animation:qdot 1s infinite}
+    .agent-dot.waiting{background:#f59e0b}
+    .agent-dot.idle{background:var(--muted)}
+    @keyframes qdot{0%,100%{opacity:1}50%{opacity:.25}}
+    .qs-agent-pill{color:var(--muted-2);letter-spacing:.04em}
+    .qs-agent-pill b{color:var(--ink);font-weight:700}
   </style>
 </head>
 <body>
@@ -1291,9 +1340,19 @@ app.layout = html.Div([
     dcc.Store(id="ticker-store",    data=_saved_tickers, storage_type="local"),
     dcc.Store(id="alpaca-creds-store",   data={"key":"","secret":"","paper":True}, storage_type="local"),
     dcc.Store(id="scan-results-store",   data=None,                               storage_type="session"),
-    dcc.Store(id="autotrade-store",      data={"enabled":False,"qty":1,"max_trades":3,"mode":"buy_sell"}, storage_type="local"),
+    dcc.Store(id="autotrade-store",      data={"enabled":False,"qty":1,"max_trades":3,"mode":"buy_sell",
+                                               "scan_interval":15,"discover_mode":"momentum","discover_max":10,
+                                               "max_alloc_pct":10,"max_positions":5,"use_sl":True,"use_tp":True},
+                                                                                  storage_type="local"),
     dcc.Store(id="autotrade-log-store",  data=[],                                 storage_type="session"),
+    dcc.Store(id="agent-status-store",   data={"state":"idle","label":"","cycle":0,
+                                               "last_found":0,"last_buys":0,"last_sells":0},
+                                                                                  storage_type="session"),
+    dcc.Store(id="position-sl-store",    data={},                                 storage_type="local"),
+    dcc.Interval(id="agent-interval",    interval=15*60*1000, disabled=True,  n_intervals=0),
+    dcc.Interval(id="sltp-interval",     interval=60*1000,    disabled=True,  n_intervals=0),
     header(),
+    html.Div(id="agent-status-bar"),
     html.Div(id="subbar-area", children=subbar_idle()),
     html.Div([
         # Left column — scanner controls or discover controls
@@ -1451,6 +1510,49 @@ app.layout = html.Div([
                                  {"label":"Sell only","value":"sell_only"}],
                         value="buy_sell", clearable=False,
                         style={"fontFamily":"var(--mono)","fontSize":11}),
+                ], className="qs-field-block"),
+                # ── Agent Settings ────────────────────────────────────
+                html.Div("Agent Settings", className="qs-section-h",
+                         style={"borderTop":"1px solid var(--line)","marginTop":4}),
+                html.Div([
+                    html.Span("Scan every", className="qs-label"),
+                    dcc.Dropdown(id="agent-scan-interval",
+                        options=[{"label":"5 min","value":5},{"label":"15 min","value":15},
+                                 {"label":"30 min","value":30},{"label":"1 hour","value":60}],
+                        value=15, clearable=False,
+                        style={"fontFamily":"var(--mono)","fontSize":11}),
+                ], className="qs-field-block"),
+                html.Div([
+                    html.Span("Stock source", className="qs-label"),
+                    dcc.Dropdown(id="agent-discover-mode",
+                        options=[{"label":"Momentum","value":"momentum"},
+                                 {"label":"Breakout","value":"breakout"},
+                                 {"label":"Volume Surge","value":"volume"},
+                                 {"label":"Reversal","value":"reversal"}],
+                        value="momentum", clearable=False,
+                        style={"fontFamily":"var(--mono)","fontSize":11}),
+                ], className="qs-field-block"),
+                html.Div([
+                    html.Span("Max stocks/scan", className="qs-label"),
+                    dcc.Input(id="agent-discover-max", type="number", value=10,
+                              min=3, max=20, className="qs-input"),
+                ], className="qs-field-block"),
+                html.Div([
+                    html.Span("Max alloc/stock %", className="qs-label"),
+                    dcc.Input(id="agent-max-alloc", type="number", value=10,
+                              min=1, max=100, className="qs-input"),
+                ], className="qs-field-block"),
+                html.Div([
+                    html.Span("Max open positions", className="qs-label"),
+                    dcc.Input(id="agent-max-positions", type="number", value=5,
+                              min=1, max=20, className="qs-input"),
+                ], className="qs-field-block"),
+                html.Div([
+                    dcc.Checklist(id="agent-sl-tp",
+                        options=[{"label":" Auto Stop-Loss","value":"use_sl"},
+                                 {"label":" Auto Take-Profit","value":"use_tp"}],
+                        value=["use_sl","use_tp"],
+                        style={"fontFamily":"var(--mono)","fontSize":11,"color":"var(--ink)"}),
                 ], className="qs-field-block"),
                 html.Div(id="autotrade-warn-live"),
                 html.Div(id="autotrade-log-display"),
@@ -2196,6 +2298,238 @@ def update_news(ticker):
     return build_news_panel(ticker, ticker_news, cnbc_news, fundament, sa_news)
 
 
+# ── Agent status bar ──────────────────────────────────────────────────────────
+
+@app.callback(
+    Output("agent-status-bar", "children"),
+    [Input("tick",               "n_intervals"),
+     Input("agent-status-store", "data"),
+     Input("autotrade-store",    "data")],
+    prevent_initial_call=False,
+)
+def render_agent_bar(_, agent, at):
+    at    = at    or {}
+    agent = agent or {}
+    ms    = market_status()
+    enabled = at.get("enabled", False)
+
+    if not enabled:
+        return html.Div([
+            html.Span([html.Span(className="agent-dot idle"),
+                       "AUTO TRADE OFF"], style={"color":"var(--muted)","fontWeight":700}),
+            html.Span(f"{ms['et']}", className="qs-agent-pill"),
+            html.Span(["● ",ms["label"]], className="qs-agent-pill",
+                      style={"color": "#22c55e" if ms["is_open"] else "#f59e0b"}),
+        ], className="qs-agent-bar")
+
+    state = agent.get("state", "idle")
+    dot   = "scanning" if state == "scanning" else ("waiting" if not ms["is_open"] else "open")
+    pills = []
+    if agent.get("label"):
+        pills.append(html.Span(agent["label"], className="qs-agent-pill"))
+    if agent.get("last_found"):
+        pills.append(html.Span([html.B(str(agent["last_found"])), " stocks · ",
+                                html.B(str(agent.get("last_buys",0))), " BUY · ",
+                                html.B(str(agent.get("last_sells",0))), " SELL"],
+                               className="qs-agent-pill"))
+    if agent.get("cycle", 0) > 0:
+        pills.append(html.Span(["Cycle #", html.B(str(agent["cycle"]))], className="qs-agent-pill"))
+    pills.append(html.Span(ms["et"], className="qs-agent-pill"))
+    pills.append(html.Span(["● ", ms["label"]], className="qs-agent-pill",
+                           style={"color": "#22c55e" if ms["is_open"] else "#f59e0b"}))
+
+    label = {"idle":"IDLE","scanning":"SCANNING","waiting":"WAITING"}.get(state, state.upper())
+    return html.Div([
+        html.Span([html.Span(className=f"agent-dot {dot}"), label],
+                  style={"fontWeight":700,"color":"var(--ink)"}),
+        *pills,
+    ], className="qs-agent-bar")
+
+
+# ── Save agent settings → autotrade-store ─────────────────────────────────────
+
+@app.callback(
+    Output("autotrade-store", "data", allow_duplicate=True),
+    [Input("agent-scan-interval",  "value"),
+     Input("agent-discover-mode",  "value"),
+     Input("agent-discover-max",   "value"),
+     Input("agent-max-alloc",      "value"),
+     Input("agent-max-positions",  "value"),
+     Input("agent-sl-tp",          "value")],
+    State("autotrade-store", "data"),
+    prevent_initial_call=True,
+)
+def save_agent_settings(interval, dmode, dmax, alloc, maxpos, sl_tp, store):
+    store = store or {}
+    if interval:  store["scan_interval"]  = int(interval)
+    if dmode:     store["discover_mode"]  = dmode
+    if dmax:      store["discover_max"]   = int(dmax)
+    if alloc:     store["max_alloc_pct"]  = int(alloc)
+    if maxpos:    store["max_positions"]  = int(maxpos)
+    sl_tp = sl_tp or []
+    store["use_sl"] = "use_sl" in sl_tp
+    store["use_tp"] = "use_tp" in sl_tp
+    return store
+
+
+# ── Enable / disable agent intervals when AUTO ON/OFF changes ─────────────────
+
+@app.callback(
+    [Output("agent-interval", "disabled"),
+     Output("agent-interval", "interval"),
+     Output("sltp-interval",  "disabled")],
+    Input("autotrade-store", "data"),
+    prevent_initial_call=False,
+)
+def toggle_intervals(store):
+    store   = store or {}
+    enabled = store.get("enabled", False)
+    ms      = market_status()
+    minutes = int(store.get("scan_interval", 15))
+    use_sl  = store.get("use_sl", True)
+    use_tp  = store.get("use_tp", True)
+    agent_dis = not (enabled and ms["is_open"])
+    sltp_dis  = not (enabled and ms["is_open"] and (use_sl or use_tp))
+    return agent_dis, minutes * 60 * 1000, sltp_dis
+
+
+# ── Auto-scan (fires on agent-interval) ───────────────────────────────────────
+
+@app.callback(
+    [Output("scan-results-store",  "data",     allow_duplicate=True),
+     Output("agent-status-store",  "data",     allow_duplicate=True),
+     Output("ticker-section",      "style",    allow_duplicate=True),
+     Output("ticker-list-area",    "children", allow_duplicate=True),
+     Output("center-area",         "children", allow_duplicate=True),
+     Output("right-area",          "children", allow_duplicate=True),
+     Output("subbar-area",         "children", allow_duplicate=True),
+     Output("statusbar-area",      "children", allow_duplicate=True),
+     Output("selected-ticker",     "data",     allow_duplicate=True),
+     Output("sltp-store",          "data",     allow_duplicate=True)],
+    Input("agent-interval", "n_intervals"),
+    [State("autotrade-store",    "data"),
+     State("alpaca-creds-store", "data"),
+     State("agent-status-store", "data")],
+    prevent_initial_call=True,
+)
+def auto_scan(n, at_store, creds, agent):
+    import datetime as _dt
+    at_store = at_store or {}
+    agent    = agent    or {}
+
+    ms = market_status()
+    if not ms["is_open"]:
+        new_agent = {**agent, "state": "waiting", "label": ms["label"]}
+        return (no_update, new_agent) + (no_update,) * 8
+
+    if not at_store.get("enabled"):
+        raise dash.exceptions.PreventUpdate
+
+    dmode   = at_store.get("discover_mode", "momentum")
+    dmax    = int(at_store.get("discover_max", 10))
+    period  = "1y"
+    hdays   = 10
+    ptype   = "long"
+    rratio  = 2.0
+    cycle   = agent.get("cycle", 0) + 1
+    ts      = _dt.datetime.utcnow().strftime("%H:%M UTC")
+
+    new_agent = {**agent, "state": "scanning", "label": f"Scanning {dmax} stocks ({dmode})…",
+                 "cycle": cycle}
+
+    tickers = get_finviz_screener(dmode, dmax)
+    if not tickers:
+        new_agent = {**new_agent, "state": "idle",
+                     "label": f"Scan #{cycle}: Finviz unavailable — {ts}"}
+        return (None, new_agent) + (no_update,) * 8
+
+    scan_tuple   = _do_scan(tickers, period, hdays, ptype, rratio)
+    scan_summary = [{"ticker": t, "signal": r.get("algo_signal",""), "price": r.get("current_price",0)}
+                    for t, r in _scan_cache.items()]
+    buys  = sum(1 for x in scan_summary if x["signal"] == "BUY")
+    sells = sum(1 for x in scan_summary if x["signal"] == "SELL")
+
+    new_agent = {**new_agent, "state": "idle",
+                 "label": f"Scan #{cycle} · {ts}",
+                 "last_found": len(scan_summary),
+                 "last_buys": buys, "last_sells": sells}
+
+    return (scan_summary, new_agent) + scan_tuple
+
+
+# ── SL/TP watcher (fires every 60 s when market open + auto ON) ───────────────
+
+@app.callback(
+    [Output("autotrade-log-store", "data",     allow_duplicate=True),
+     Output("position-sl-store",   "data",     allow_duplicate=True)],
+    Input("sltp-interval", "n_intervals"),
+    [State("autotrade-store",    "data"),
+     State("alpaca-creds-store", "data"),
+     State("position-sl-store",  "data"),
+     State("autotrade-log-store","data")],
+    prevent_initial_call=True,
+)
+def sltp_watcher(n, at_store, creds, sl_store, log):
+    import datetime as _dt
+    at_store = at_store or {}
+    creds    = creds    or {}
+    sl_store = sl_store or {}
+    log      = list(log or [])
+
+    if not at_store.get("enabled") or not creds.get("key"):
+        raise dash.exceptions.PreventUpdate
+    if not sl_store:
+        raise dash.exceptions.PreventUpdate
+    if not HAS_ALPACA:
+        raise dash.exceptions.PreventUpdate
+
+    ms = market_status()
+    if not ms["is_open"]:
+        raise dash.exceptions.PreventUpdate
+
+    ts = _dt.datetime.utcnow().strftime("%H:%M")
+    try:
+        client    = TradingClient(creds["key"], creds["secret"],
+                                  paper=creds.get("paper", True))
+        positions = {p.symbol: p for p in client.get_all_positions()}
+        new_sl_store = dict(sl_store)
+
+        for ticker, levels in list(sl_store.items()):
+            if ticker not in positions:
+                del new_sl_store[ticker]
+                continue
+            pos     = positions[ticker]
+            cur     = float(pos.current_price)
+            sl      = float(levels.get("sl", 0))
+            tp      = float(levels.get("tp", 0))
+            qty     = int(float(pos.qty))
+            reason  = ""
+
+            if at_store.get("use_sl") and sl > 0 and cur <= sl:
+                reason = f"stop-loss hit @ ${cur:.2f} (SL ${sl:.2f})"
+            elif at_store.get("use_tp") and tp > 0 and cur >= tp:
+                reason = f"take-profit hit @ ${cur:.2f} (TP ${tp:.2f})"
+
+            if reason:
+                try:
+                    req = MarketOrderRequest(symbol=ticker, qty=qty,
+                                            side=OrderSide.SELL,
+                                            time_in_force=TimeInForce.DAY)
+                    client.submit_order(req)
+                    log.append({"msg": f"SELL {qty}×{ticker} · {reason}",
+                                "reason": reason, "status": "ok", "ts": ts})
+                    del new_sl_store[ticker]
+                except Exception as e:
+                    log.append({"msg": f"ERR {ticker} SL/TP: {str(e)[:40]}",
+                                "reason": "", "status": "err", "ts": ts})
+
+        return log[-50:], new_sl_store
+    except Exception as e:
+        log.append({"msg": f"SL/TP watcher error: {str(e)[:60]}",
+                    "reason": "", "status": "err", "ts": ts})
+        return log[-50:], sl_store
+
+
 # ── Restore ticker textarea from localStorage on page load ────────────────────
 
 @app.callback(
@@ -2336,18 +2670,22 @@ def update_autotrade_log(log):
 # ── Auto-trade executor ────────────────────────────────────────────────────────
 
 @app.callback(
-    Output("autotrade-log-store", "data", allow_duplicate=True),
+    [Output("autotrade-log-store", "data",  allow_duplicate=True),
+     Output("position-sl-store",   "data",  allow_duplicate=True)],
     Input("scan-results-store", "data"),
     [State("autotrade-store",    "data"),
      State("alpaca-creds-store", "data"),
-     State("autotrade-log-store","data")],
+     State("autotrade-log-store","data"),
+     State("position-sl-store",  "data"),
+     State("sltp-store",         "data")],
     prevent_initial_call=True,
 )
-def auto_trade(scan_results, at_store, creds, existing_log):
-    import datetime
+def auto_trade(scan_results, at_store, creds, existing_log, sl_store, sltp_data):
+    import datetime as _dt
     at_store = at_store or {}
     creds    = creds    or {}
     log      = list(existing_log or [])
+    sl_store = dict(sl_store or {})
 
     if not at_store.get("enabled"):
         raise dash.exceptions.PreventUpdate
@@ -2356,19 +2694,35 @@ def auto_trade(scan_results, at_store, creds, existing_log):
     if not HAS_ALPACA:
         raise dash.exceptions.PreventUpdate
 
-    qty        = int(at_store.get("qty", 1))
-    max_trades = int(at_store.get("max_trades", 3))
-    mode       = at_store.get("mode", "buy_sell")
-    ts         = datetime.datetime.now().strftime("%H:%M:%S")
+    ms = market_status()
+    if not ms["is_open"]:
+        raise dash.exceptions.PreventUpdate
+
+    qty          = int(at_store.get("qty", 1))
+    max_trades   = int(at_store.get("max_trades", 3))
+    mode         = at_store.get("mode", "buy_sell")
+    max_alloc    = float(at_store.get("max_alloc_pct", 10)) / 100
+    max_pos      = int(at_store.get("max_positions", 5))
+    use_sl       = at_store.get("use_sl", True)
+    use_tp       = at_store.get("use_tp", True)
+    ts           = _dt.datetime.utcnow().strftime("%H:%M")
 
     try:
         client = TradingClient(creds["key"], creds["secret"],
                                paper=creds.get("paper", True))
         acct   = client.get_account()
         bp     = float(acct.buying_power)
+        pv     = float(acct.portfolio_value)
 
-        # build position set
-        positions = {p.symbol: float(p.qty) for p in client.get_all_positions()}
+        # build position map
+        all_pos   = client.get_all_positions()
+        positions = {p.symbol: float(p.qty) for p in all_pos}
+
+        # don't trade if already at max open positions
+        if len(positions) >= max_pos:
+            log.append({"msg": f"SKIP — already at max {max_pos} positions",
+                        "reason": "", "status": "skip", "ts": ts})
+            return log[-50:], sl_store
 
         placed = 0
         for item in scan_results:
@@ -2392,9 +2746,20 @@ def auto_trade(scan_results, at_store, creds, existing_log):
             reason = " · ".join(reason_parts) if reason_parts else "HMM signal"
 
             if signal == "BUY" and mode in ("buy_sell", "buy_only"):
+                # skip if already holding
+                if ticker in positions:
+                    log.append({"msg": f"SKIP {ticker} BUY — already holding {positions[ticker]:.0f} shares",
+                                "reason": reason, "status": "skip", "ts": ts})
+                    continue
                 cost = price * qty
+                # skip if insufficient buying power
                 if bp < cost:
                     log.append({"msg": f"SKIP {ticker} BUY — bp ${bp:.0f} < ${cost:.0f}",
+                                "reason": reason, "status": "skip", "ts": ts})
+                    continue
+                # skip if would exceed max allocation
+                if pv > 0 and (cost / pv) > max_alloc:
+                    log.append({"msg": f"SKIP {ticker} BUY — ${cost:.0f} exceeds {max_alloc*100:.0f}% alloc",
                                 "reason": reason, "status": "skip", "ts": ts})
                     continue
                 try:
@@ -2404,7 +2769,18 @@ def auto_trade(scan_results, at_store, creds, existing_log):
                     client.submit_order(req)
                     bp -= cost
                     placed += 1
-                    log.append({"msg": f"BUY {qty}×{ticker} @ ~${price:.2f}",
+                    # store SL/TP from sltp-store (passed via State)
+                    sl_lvl = 0
+                    tp_lvl = 0
+                    # sltp_data_ref is the sltp-store list — we get it via State below
+                    for _sltp_row in (sltp_data or []):
+                        if isinstance(_sltp_row, dict) and _sltp_row.get("ticker") == ticker:
+                            if use_sl: sl_lvl = float(_sltp_row.get("Stop Loss Price") or 0)
+                            if use_tp: tp_lvl = float(_sltp_row.get("Target Price")    or 0)
+                            break
+                    sl_store[ticker] = {"sl": sl_lvl, "tp": tp_lvl, "qty": qty, "entry": price}
+                    sl_note = f" · SL ${sl_lvl:.2f} TP ${tp_lvl:.2f}" if (sl_lvl or tp_lvl) else ""
+                    log.append({"msg": f"BUY {qty}×{ticker} @ ~${price:.2f}{sl_note}",
                                 "reason": reason, "status": "ok", "ts": ts})
                 except Exception as e:
                     log.append({"msg": f"ERR {ticker} BUY: {str(e)[:40]}",
@@ -2433,7 +2809,7 @@ def auto_trade(scan_results, at_store, creds, existing_log):
     except Exception as e:
         log.append({"msg": f"Auto-trade error: {str(e)[:60]}", "status": "err", "ts": ts})
 
-    return log[-50:]  # keep last 50 entries
+    return log[-50:], sl_store
 
 
 # ── Entry point ───────────────────────────────────────────────────────────────
