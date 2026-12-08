@@ -1,6 +1,6 @@
 """
 Million Dollar Algo — High-density quant terminal
-Dark cyberpunk multi-panel dashboard with Alpaca paper/live trading.
+Dark cyberpunk multi-panel dashboard with Alpaca paper/live trading + Trending.
 """
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from plotly.subplots import make_subplots
 
 from quant.analysis import analyze_ticker, perform_sltp_analysis
 from quant import trading as broker
+from quant.trending import get_trending
 from ui.theme import COLORS, CYBER_CSS
 
 app = dash.Dash(__name__, suppress_callback_exceptions=True)
@@ -75,7 +76,6 @@ def build_price_chart(result: Dict[str, Any]) -> go.Figure:
                           plot_bgcolor=COLORS["surface2"], height=300,
                           margin=dict(l=40, r=16, t=28, b=24))
         return fig
-
     close = data["Close"].squeeze()
     ema = close.ewm(span=50, adjust=False).mean()
     fig = make_subplots(rows=2, cols=1, shared_xaxes=True,
@@ -169,7 +169,7 @@ def left_panel():
                 html.Div("EQUITY", className="q-wallet-label"),
                 html.Div(id="wallet-value", children="$88,420.00", className="q-wallet-value"),
                 html.Div(id="wallet-delta", children="+$0.00", className="q-wallet-delta"),
-            ], className="q-wallet", style={"marginBottom": "12px"}),
+            ], className="q-wallet", style={"marginBottom": "10px"}),
 
             html.Div("ALPACA CONNECT", className="q-section"),
             dcc.Input(id="alpaca-key", className="q-input", type="password",
@@ -184,9 +184,19 @@ def left_panel():
                 style={"marginBottom": "6px", "fontSize": "12px"},
             ),
             html.Button("CONNECT", id="btn-connect", className="q-btn primary",
-                        style={"width": "100%", "marginBottom": "10px"}),
+                        style={"width": "100%", "marginBottom": "8px"}),
             html.Div(id="connect-status",
-                     style={"fontSize": "11px", "color": COLORS["text_dim"], "marginBottom": "10px"}),
+                     style={"fontSize": "11px", "color": COLORS["text_dim"], "marginBottom": "8px"}),
+
+            html.Div("TRENDING", className="q-section"),
+            html.Div([
+                html.Button("REFRESH TRENDING", id="btn-trending", className="q-btn",
+                            style={"width": "100%", "marginBottom": "4px"}),
+                html.Button("SCAN TRENDING", id="btn-scan-trending", className="q-btn primary",
+                            style={"width": "100%", "marginBottom": "6px"}),
+            ]),
+            html.Div(id="trending-list", style={"maxHeight": "160px", "overflowY": "auto",
+                                                "marginBottom": "10px"}),
 
             html.Div("SCANNER", className="q-section"),
             dcc.Input(id="ticker-input", className="q-input",
@@ -200,7 +210,7 @@ def left_panel():
                 style={"marginBottom": "6px", "fontSize": "12px"},
             ),
             html.Button("RUN SCAN", id="run-scan", className="q-btn primary",
-                        style={"width": "100%", "marginBottom": "12px"}),
+                        style={"width": "100%", "marginBottom": "10px"}),
 
             html.Div("LIVE METRICS", className="q-section"),
             html.Div(id="metrics-grid", className="q-metrics"),
@@ -271,7 +281,7 @@ def right_panel():
 
 def footer_bar():
     return html.Div([
-        html.Span("MDA v0.3  ·  RESEARCH / PAPER / LIVE"),
+        html.Span("MDA v0.4  ·  RESEARCH / PAPER / LIVE / TRENDING"),
         html.Span(id="footer-status", children="Ready"),
         html.Span("Not financial advice · Trade at your own risk"),
     ], className="q-footer")
@@ -285,6 +295,7 @@ app.layout = html.Div([
     dcc.Store(id="scan-store"),
     dcc.Store(id="selected-ticker"),
     dcc.Store(id="broker-store"),
+    dcc.Store(id="trending-store"),
 ], className="q-shell")
 
 
@@ -349,18 +360,74 @@ def connect_broker(n, key, secret, mode):
 
 
 @app.callback(
+    Output("trending-store", "data"),
+    Output("trending-list", "children"),
+    Output("trade-tape", "children", allow_duplicate=True),
+    Input("btn-trending", "n_clicks"),
+    prevent_initial_call=False,
+)
+def refresh_trending(n):
+    try:
+        items = get_trending(include_wsb=True, include_news=True, top_n=18)
+    except Exception as e:
+        _push_log(f"Trending error: {e}", "sell")
+        return [], html.Div("Failed to load trending", style={"color": COLORS["red"], "fontSize": "11px"}), _tape_children()
+
+    if not items:
+        return [], html.Div("No trending data right now", style={"color": COLORS["text_muted"], "fontSize": "11px"}), _tape_children()
+
+    _push_log(f"Trending refreshed · {len(items)} tickers (Reddit + News)", "")
+
+    rows = []
+    for i, it in enumerate(items[:15], 1):
+        sent = it.get("sentiment_label", "neutral")
+        color = COLORS["green"] if sent == "bullish" else COLORS["red"] if sent == "bearish" else COLORS["text_dim"]
+        src = ",".join(it.get("sources") or [])
+        rows.append(html.Div([
+            html.Span(f"{i:02d}", style={"color": COLORS["text_muted"], "width": "22px", "display": "inline-block",
+                                         "fontFamily": "var(--mono)", "fontSize": "10px"}),
+            html.Span(it["ticker"], style={"fontWeight": "600", "width": "52px", "display": "inline-block"}),
+            html.Span(str(it.get("buzz", 0)), style={"fontFamily": "var(--mono)", "width": "36px",
+                                                      "display": "inline-block", "color": COLORS["cyan"]}),
+            html.Span(sent[:4].upper(), style={"color": color, "fontSize": "10px", "fontFamily": "var(--mono)"}),
+            html.Span(f" {src}", style={"color": COLORS["text_muted"], "fontSize": "9px"}),
+        ], style={"padding": "2px 0", "borderBottom": f"1px solid {COLORS['border']}"}))
+
+    return items, html.Div(rows), _tape_children()
+
+
+@app.callback(
     Output("scan-store", "data"),
     Output("footer-status", "children"),
     Output("trade-tape", "children", allow_duplicate=True),
+    Output("ticker-input", "value", allow_duplicate=True),
     Input("run-scan", "n_clicks"),
+    Input("btn-scan-trending", "n_clicks"),
     State("ticker-input", "value"),
     State("period-select", "value"),
+    State("trending-store", "data"),
     prevent_initial_call=True,
 )
-def run_scan(n, tickers_raw, period):
-    if not tickers_raw:
-        return no_update, "No tickers", no_update
-    tickers = [t.strip().upper() for t in tickers_raw.replace(",", " ").split() if t.strip()]
+def run_scan_or_trending(scan_n, trend_n, tickers_raw, period, trending_data):
+    ctx = callback_context
+    if not ctx.triggered:
+        return no_update, no_update, no_update, no_update
+
+    triggered = ctx.triggered[0]["prop_id"]
+
+    if "btn-scan-trending" in triggered:
+        if not trending_data:
+            _push_log("No trending data — click Refresh Trending first", "sell")
+            return no_update, "No trending data", _tape_children(), no_update
+        tickers = [t["ticker"] for t in trending_data[:12]]
+        tickers_str = ", ".join(tickers)
+        _push_log(f"Scanning {len(tickers)} trending tickers", "")
+    else:
+        if not tickers_raw:
+            return no_update, "No tickers", no_update, no_update
+        tickers = [t.strip().upper() for t in tickers_raw.replace(",", " ").split() if t.strip()]
+        tickers_str = tickers_raw
+
     results = []
     for t in tickers[:15]:
         r = analyze_ticker(t, period or "1y")
@@ -372,7 +439,8 @@ def run_scan(n, tickers_raw, period):
             )
         else:
             _push_log(f"SCAN {t} failed: {r.get('error')}", "sell")
-    return results, f"Scanned {len(results)} symbols", _tape_children()
+
+    return results, f"Scanned {len(results)} symbols", _tape_children(), tickers_str
 
 
 @app.callback(
