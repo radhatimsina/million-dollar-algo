@@ -1,18 +1,20 @@
 """
-Broker trading layer.
-Currently supports Alpaca (paper + live).
-Designed so additional brokers can be added later behind the same interface.
+Broker trading layer — Alpaca paper/live + bracket (SL/TP) orders.
 """
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
-# Optional Alpaca
 try:
     from alpaca.trading.client import TradingClient
-    from alpaca.trading.requests import MarketOrderRequest, GetOrdersRequest, LimitOrderRequest
+    from alpaca.trading.requests import (
+        MarketOrderRequest,
+        LimitOrderRequest,
+        GetOrdersRequest,
+        StopLossRequest,
+        TakeProfitRequest,
+    )
     from alpaca.trading.enums import OrderSide, TimeInForce, QueryOrderStatus, OrderClass
     HAS_ALPACA = True
 except ImportError:
@@ -22,7 +24,7 @@ except ImportError:
 @dataclass
 class BrokerAccount:
     name: str
-    broker: str  # "alpaca"
+    broker: str
     key: str
     secret: str
     paper: bool = True
@@ -33,7 +35,6 @@ _active: Optional[BrokerAccount] = None
 
 
 def connect_alpaca(api_key: str, secret_key: str, paper: bool = True) -> Dict[str, Any]:
-    """Connect to Alpaca and store as active account."""
     global _active
     if not HAS_ALPACA:
         return {"ok": False, "error": "alpaca-py not installed"}
@@ -113,7 +114,6 @@ def get_positions() -> List[Dict[str, Any]]:
 
 
 def place_market_order(symbol: str, qty: float, side: str) -> Dict[str, Any]:
-    """Place a market order. side = 'buy' or 'sell'."""
     if not is_connected():
         return {"ok": False, "error": "Not connected to broker"}
     try:
@@ -138,17 +138,28 @@ def place_market_order(symbol: str, qty: float, side: str) -> Dict[str, Any]:
         return {"ok": False, "error": str(e)}
 
 
-def place_limit_order(symbol: str, qty: float, side: str, limit_price: float) -> Dict[str, Any]:
+def place_bracket_order(
+    symbol: str,
+    qty: float,
+    side: str,
+    take_profit: float,
+    stop_loss: float,
+) -> Dict[str, Any]:
+    """
+    Market entry + take-profit + stop-loss (Alpaca bracket).
+    """
     if not is_connected():
         return {"ok": False, "error": "Not connected to broker"}
     try:
         order_side = OrderSide.BUY if side.lower() == "buy" else OrderSide.SELL
-        req = LimitOrderRequest(
+        req = MarketOrderRequest(
             symbol=symbol.upper(),
             qty=abs(qty),
             side=order_side,
             time_in_force=TimeInForce.DAY,
-            limit_price=limit_price,
+            order_class=OrderClass.BRACKET,
+            take_profit=TakeProfitRequest(limit_price=round(take_profit, 2)),
+            stop_loss=StopLossRequest(stop_price=round(stop_loss, 2)),
         )
         order = _active.client.submit_order(req)
         return {
@@ -157,12 +168,14 @@ def place_limit_order(symbol: str, qty: float, side: str, limit_price: float) ->
             "symbol": order.symbol,
             "side": side.lower(),
             "qty": float(order.qty),
-            "limit_price": limit_price,
             "status": str(order.status),
-            "type": "limit",
+            "type": "bracket",
+            "take_profit": take_profit,
+            "stop_loss": stop_loss,
         }
     except Exception as e:
-        return {"ok": False, "error": str(e)}
+        # Fallback to plain market if bracket fails
+        return place_market_order(symbol, qty, side) | {"bracket_error": str(e)}
 
 
 def get_recent_orders(limit: int = 15) -> List[Dict[str, Any]]:
