@@ -1,6 +1,7 @@
 """
 Trending stock discovery from free / low-friction sources.
 - Reddit WallStreetBets (Tradestie free JSON)
+- StockTwits trending symbols (free, no key)
 - CNBC / general market news headlines (RSS)
 - Optional Finnhub news (if API key provided)
 """
@@ -14,6 +15,8 @@ from collections import Counter
 
 import requests
 import feedparser
+
+from quant.social import fetch_stocktwits_trending
 
 # Common tickers to ignore when extracting from headlines
 _STOP = {
@@ -149,9 +152,45 @@ def fetch_finnhub_news_tickers(api_key: Optional[str] = None, limit: int = 30) -
     return out
 
 
+def fetch_news_headlines(limit: int = 25) -> List[Dict[str, Any]]:
+    """
+    Return raw CNBC headlines with extracted tickers for the news feed panel.
+    Each item: {title, link, tickers, source}.
+    """
+    feeds = [
+        ("CNBC", "https://www.cnbc.com/id/100003114/device/rss/rss.html"),
+        ("CNBC Finance", "https://www.cnbc.com/id/15839135/device/rss/rss.html"),
+    ]
+    articles: List[Dict[str, Any]] = []
+    seen: set = set()
+    for source, url in feeds:
+        try:
+            parsed = feedparser.parse(url)
+            for entry in parsed.entries[:30]:
+                title = (entry.get("title") or "").strip()
+                if not title or title in seen:
+                    continue
+                seen.add(title)
+                link = entry.get("link", "")
+                summary = entry.get("summary") or entry.get("description") or ""
+                tickers = list(dict.fromkeys(_extract_tickers(f"{title} {summary}")))[:6]
+                articles.append({
+                    "title": title,
+                    "link": link,
+                    "tickers": tickers,
+                    "source": source,
+                })
+        except Exception:
+            continue
+        if len(articles) >= limit:
+            break
+    return articles[:limit]
+
+
 def get_trending(
     include_wsb: bool = True,
     include_news: bool = True,
+    include_stocktwits: bool = True,
     include_finnhub: bool = False,
     finnhub_key: Optional[str] = None,
     top_n: int = 20,
@@ -165,6 +204,8 @@ def get_trending(
     sources = []
     if include_wsb:
         sources.append(fetch_wsb_trending(25))
+    if include_stocktwits:
+        sources.append(fetch_stocktwits_trending(25))
     if include_news:
         sources.append(fetch_news_tickers())
     if include_finnhub:

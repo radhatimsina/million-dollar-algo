@@ -13,13 +13,14 @@ from typing import Any, Dict, List
 from zoneinfo import ZoneInfo
 
 import dash
-from dash import dcc, html, Input, Output, State, MATCH, no_update, callback_context, clientside_callback
+import json as _json
+from dash import dcc, html, Input, Output, State, MATCH, ALL, no_update, callback_context, clientside_callback
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
 from quant.analysis import analyze_ticker, perform_sltp_analysis
 from quant import trading as broker
-from quant.trending import get_trending
+from quant.trending import get_trending, fetch_news_headlines
 from quant import risk_engine as risk
 from quant.ui_bridge import manual_order, positions_ui, run_auto_cycle, perf_text
 from ui.theme import COLORS, CYBER_CSS, apply_theme
@@ -144,6 +145,57 @@ def _tape_children():
         ], className="q-tape-row")
         for row in _AGENT_LOGS[:30]
     ]
+
+
+def _src_abbrev(s: str) -> str:
+    return {"reddit/wsb": "WSB", "news": "NEWS", "stocktwits": "ST", "finnhub": "FH"}.get(s, s.upper()[:3])
+
+
+def _trending_rows(items: list) -> list:
+    """Render trending tickers with source badges and +WL add buttons."""
+    rows = []
+    for i, it in enumerate(items[:15], 1):
+        ticker = it["ticker"]
+        sent = it.get("sentiment_label", "neutral")
+        color = "var(--green)" if sent == "bullish" else "var(--red)" if sent == "bearish" else "var(--text-dim)"
+        srcs = it.get("sources", [it.get("source", "")])
+        if isinstance(srcs, str):
+            srcs = [srcs]
+        badge = " ".join(_src_abbrev(s) for s in srcs if s)
+        rows.append(html.Div([
+            html.Div([
+                html.Span(f"{i:02d}", style={"color": "var(--text-muted)", "width": "20px",
+                                             "display": "inline-block", "fontFamily": "var(--mono)", "fontSize": "10px"}),
+                html.Span(ticker, style={"fontWeight": "600", "width": "50px", "display": "inline-block",
+                                         "fontFamily": "var(--mono)", "color": "var(--text)"}),
+                html.Span(str(it.get("buzz", 0)), style={"fontFamily": "var(--mono)", "width": "30px",
+                                                          "display": "inline-block", "color": "var(--cyan)", "fontSize": "10px"}),
+                html.Span(sent[:4].upper(), style={"color": color, "fontSize": "9px", "fontFamily": "var(--mono)",
+                                                    "width": "30px", "display": "inline-block"}),
+                html.Span(badge, style={"color": "var(--text-muted)", "fontSize": "9px"}),
+            ], className="q-trend-info"),
+            html.Button("+WL", id={"type": "wl-add-btn", "index": ticker},
+                        className="q-wl-add", n_clicks=0, title=f"Add {ticker} to watchlist"),
+        ], className="q-trend-row"))
+    return rows
+
+
+def _news_rows(articles: list) -> list:
+    """Render CNBC news headlines with ticker chips that add to watchlist."""
+    rows = []
+    for i, a in enumerate(articles[:20]):
+        chips = [
+            html.Button(f"+ {t}",
+                        id={"type": "wl-add-btn", "index": f"n{i}:{t}"},
+                        className="q-news-chip", n_clicks=0, title=f"Add {t} to watchlist")
+            for t in a.get("tickers", [])[:5]
+        ]
+        rows.append(html.Div([
+            html.Div(a.get("title", "")[:130], className="q-news-title"),
+            html.Div(chips, className="q-news-tickers") if chips else None,
+            html.Span(a.get("source", ""), className="q-src-badge"),
+        ], className="q-news-item"))
+    return rows
 
 
 def _coll(title: str, body, section_id: str, collapsed: bool = False):
@@ -288,8 +340,18 @@ def left_panel():
                         style={"width": "100%", "marginBottom": "4px"}),
             html.Button("SCAN TRENDING", id="btn-scan-trending", className="q-btn primary",
                         style={"width": "100%", "marginBottom": "6px"}),
-            html.Div(id="trending-list", style={"maxHeight": "140px", "overflowY": "auto"}),
+            html.Div(id="trending-list", style={"maxHeight": "160px", "overflowY": "auto"}),
         ], section_id="trending"),
+
+        _coll("WATCHLIST", [
+            html.Div([
+                dcc.Input(id="wl-input", className="q-input", placeholder="Add ticker...",
+                          style={"flex": 1, "marginRight": "4px", "fontSize": "11px"}),
+                html.Button("+", id="btn-wl-add-manual", className="q-btn",
+                            style={"padding": "6px 10px", "flexShrink": 0}, n_clicks=0),
+            ], style={"display": "flex", "marginBottom": "6px"}),
+            html.Div(id="watchlist-display"),
+        ], section_id="watchlist"),
 
         _coll("SCANNER", [
             dcc.Input(id="ticker-input", className="q-input",
@@ -340,6 +402,11 @@ def center_panel():
 
 def right_panel():
     return html.Div([
+        _coll("NEWS FEED", [
+            html.Div(id="news-feed-display",
+                     style={"maxHeight": "280px", "overflowY": "auto", "fontSize": "11px"}),
+        ], section_id="news", collapsed=True),
+
         _coll("LIVE ACTIVITY", [
             html.Div(id="activity-feed", className="q-activity"),
         ], section_id="activity"),
@@ -415,6 +482,7 @@ app.layout = html.Div([
     dcc.Interval(id="tick", interval=3000, n_intervals=0),
     dcc.Interval(id="auto-tick", interval=15 * 60 * 1000, n_intervals=0),
     dcc.Interval(id="init-tick", interval=200, max_intervals=1, n_intervals=0),
+    dcc.Interval(id="news-tick", interval=5 * 60 * 1000, n_intervals=0),
     # Stores — memory
     dcc.Store(id="scan-store"),
     dcc.Store(id="selected-ticker"),
@@ -422,9 +490,12 @@ app.layout = html.Div([
     dcc.Store(id="trending-store"),
     dcc.Store(id="theme-store", data="dark"),
     dcc.Store(id="activity-store", data={"banner": "", "entries": []}),
+    dcc.Store(id="news-store", data=[]),
+    dcc.Store(id="wl-pending", data=None),
     # Stores — persisted in browser localStorage
     dcc.Store(id="settings-store", storage_type="local"),
     dcc.Store(id="journal-store", storage_type="local", data=[]),
+    dcc.Store(id="watchlist-store", storage_type="local", data=[]),
 ], className="q-shell", id="shell")
 
 
@@ -546,21 +617,131 @@ def refresh_trending(n):
         return [], html.Div("No trending data", className="q-hint"), _tape_children()
 
     _push_log(f"Trending refreshed · {len(items)} tickers", "")
+    return items, html.Div(_trending_rows(items)), _tape_children()
+
+
+# ── News feed ──────────────────────────────────────────────────────────────────
+@app.callback(
+    Output("news-store", "data"),
+    Input("news-tick", "n_intervals"),
+)
+def refresh_news(n):
+    try:
+        articles = fetch_news_headlines(25)
+        return articles
+    except Exception:
+        return []
+
+
+@app.callback(
+    Output("news-feed-display", "children"),
+    Input("news-store", "data"),
+)
+def render_news_feed(articles):
+    if not articles:
+        return html.Div("Loading news...", className="q-hint")
+    return html.Div(_news_rows(articles))
+
+
+# ── Watchlist ──────────────────────────────────────────────────────────────────
+@app.callback(
+    Output("wl-pending", "data"),
+    Input({"type": "wl-add-btn", "index": ALL}, "n_clicks"),
+    Input("btn-wl-add-manual", "n_clicks"),
+    State("wl-input", "value"),
+    prevent_initial_call=True,
+)
+def queue_watchlist_add(all_clicks, manual_n, manual_val):
+    ctx = callback_context
+    if not ctx.triggered:
+        return no_update
+    prop = ctx.triggered[0]["prop_id"]
+    val = ctx.triggered[0]["value"]
+    if not val:
+        return no_update
+    if "btn-wl-add-manual" in prop:
+        ticker = (manual_val or "").strip().upper()
+    else:
+        raw = _json.loads(prop.split(".")[0]).get("index", "")
+        ticker = raw.split(":")[-1] if ":" in raw else raw
+        ticker = ticker.upper().strip()
+    if not ticker or len(ticker) > 5:
+        return no_update
+    return ticker
+
+
+@app.callback(
+    Output("watchlist-store", "data"),
+    Output("wl-input", "value"),
+    Input("wl-pending", "data"),
+    State("watchlist-store", "data"),
+    prevent_initial_call=True,
+)
+def update_watchlist(pending, current):
+    if not pending:
+        return no_update, no_update
+    tickers = list(current or [])
+    if pending not in tickers:
+        tickers.append(pending)
+    return tickers, ""
+
+
+@app.callback(
+    Output("watchlist-display", "children"),
+    Input("watchlist-store", "data"),
+)
+def render_watchlist(tickers):
+    if not tickers:
+        return html.Div("No tickers yet", className="q-hint",
+                        style={"fontSize": "10px", "padding": "4px 0"})
     rows = []
-    for i, it in enumerate(items[:15], 1):
-        sent = it.get("sentiment_label", "neutral")
-        color = "var(--green)" if sent == "bullish" else "var(--red)" if sent == "bearish" else "var(--text-dim)"
-        src = ",".join(it.get("sources") or [])
+    for t in tickers:
         rows.append(html.Div([
-            html.Span(f"{i:02d}", style={"color": "var(--text-muted)", "width": "22px",
-                                         "display": "inline-block", "fontFamily": "var(--mono)", "fontSize": "10px"}),
-            html.Span(it["ticker"], style={"fontWeight": "600", "width": "52px", "display": "inline-block"}),
-            html.Span(str(it.get("buzz", 0)), style={"fontFamily": "var(--mono)", "width": "36px",
-                                                      "display": "inline-block", "color": "var(--cyan)"}),
-            html.Span(sent[:4].upper(), style={"color": color, "fontSize": "10px", "fontFamily": "var(--mono)"}),
-            html.Span(f" {src}", style={"color": "var(--text-muted)", "fontSize": "9px"}),
-        ], style={"padding": "2px 0", "borderBottom": "1px solid var(--border)"}))
-    return items, html.Div(rows), _tape_children()
+            html.Span(t, className="q-wl-ticker"),
+            html.Div([
+                html.Button("→", id={"type": "wl-select-btn", "index": t},
+                            className="q-wl-btn", n_clicks=0, title=f"Load {t}"),
+                html.Button("✕", id={"type": "wl-remove-btn", "index": t},
+                            className="q-wl-btn", n_clicks=0, title=f"Remove {t}"),
+            ], className="q-wl-actions"),
+        ], className="q-wl-item"))
+    return rows
+
+
+@app.callback(
+    Output("ticker-input", "value", allow_duplicate=True),
+    Input({"type": "wl-select-btn", "index": ALL}, "n_clicks"),
+    prevent_initial_call=True,
+)
+def select_from_watchlist(clicks):
+    ctx = callback_context
+    if not ctx.triggered or not any(clicks):
+        return no_update
+    prop = ctx.triggered[0]["prop_id"]
+    val = ctx.triggered[0]["value"]
+    if not val:
+        return no_update
+    ticker = _json.loads(prop.split(".")[0]).get("index", "")
+    return ticker.upper() if ticker else no_update
+
+
+@app.callback(
+    Output("watchlist-store", "data", allow_duplicate=True),
+    Input({"type": "wl-remove-btn", "index": ALL}, "n_clicks"),
+    State("watchlist-store", "data"),
+    prevent_initial_call=True,
+)
+def remove_from_watchlist(clicks, current):
+    ctx = callback_context
+    if not ctx.triggered or not any(clicks):
+        return no_update
+    prop = ctx.triggered[0]["prop_id"]
+    val = ctx.triggered[0]["value"]
+    if not val:
+        return no_update
+    ticker = _json.loads(prop.split(".")[0]).get("index", "").upper()
+    tickers = [t for t in (current or []) if t != ticker]
+    return tickers
 
 
 @app.callback(

@@ -205,4 +205,27 @@ body.theme-light .q-badge.neut { background: rgba(181,133,31,0.12); border-color
 
 .Select-control, .Select-menu-outer { background: var(--surface3) !important; border-color: var(--border) !important; color: var(--text) !important; }
 .Select-value-label, .Select-placeholder { color: var(--text) !important; }
+
+/* Watchlist */
+.q-wl-item { display:flex; align-items:center; justify-content:space-between; padding:4px 8px; border-radius:3px; background:var(--surface2); border:1px solid var(--border); margin-bottom:3px; }
+.q-wl-ticker { font-family:var(--mono); font-size:12px; font-weight:600; color:var(--cyan); }
+.q-wl-actions { display:flex; gap:2px; }
+.q-wl-btn { background:none; border:none; color:var(--text-muted); cursor:pointer; padding:2px 5px; font-size:11px; border-radius:2px; }
+.q-wl-btn:hover { color:var(--cyan); background:var(--surface3); }
+
+/* News feed */
+.q-news-item { padding:6px 0; border-bottom:1px solid var(--border); }
+.q-news-item:last-child { border-bottom:none; }
+.q-news-title { font-size:11px; color:var(--text); line-height:1.45; margin-bottom:4px; }
+.q-news-tickers { display:flex; flex-wrap:wrap; gap:3px; }
+.q-news-chip { background:rgba(0,229,255,0.07); border:1px solid rgba(0,229,255,0.25); color:var(--cyan); border-radius:3px; padding:1px 7px; font-family:var(--mono); font-size:9px; font-weight:600; cursor:pointer; }
+.q-news-chip:hover { background:rgba(0,229,255,0.15); border-color:var(--cyan); }
+body.theme-light .q-news-chip { background:rgba(31,79,179,0.07); border-color:rgba(31,79,179,0.3); }
+.q-src-badge { font-size:9px; color:var(--text-muted); font-family:var(--mono); letter-spacing:0.03em; }
+
+/* Trending row with +WL button */
+.q-trend-row { display:flex; align-items:center; justify-content:space-between; padding:3px 0; border-bottom:1px solid var(--border); }
+.q-trend-info { display:flex; align-items:center; gap:0; flex:1; min-width:0; }
+.q-wl-add { background:var(--surface3); border:1px solid var(--border); color:var(--text-muted); border-radius:2px; padding:1px 5px; font-size:9px; cursor:pointer; white-space:nowrap; flex-shrink:0; margin-left:4px; }
+.q-wl-add:hover { border-color:var(--cyan); color:var(--cyan); }
 """
