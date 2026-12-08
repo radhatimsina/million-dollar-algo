@@ -1,10 +1,10 @@
 """
 Million Dollar Algo — High-density quant terminal
 Dark/light themes, Alpaca paper/live, trending, risk, auto-trade.
+Real broker data only — no simulated equity.
 """
 from __future__ import annotations
 
-import random
 from datetime import datetime
 from typing import Any, Dict, List
 
@@ -45,8 +45,7 @@ app.index_string = f"""
 </html>
 """
 
-_SIM_WALLET = 88420.0
-_SIM_LOGS: List[Dict[str, str]] = []
+_AGENT_LOGS: List[Dict[str, str]] = []
 _THEME = "dark"
 
 
@@ -55,9 +54,9 @@ def _now() -> str:
 
 
 def _push_log(msg: str, side: str = "") -> None:
-    global _SIM_LOGS
-    _SIM_LOGS.insert(0, {"time": _now(), "msg": msg, "side": side})
-    _SIM_LOGS = _SIM_LOGS[:50]
+    global _AGENT_LOGS
+    _AGENT_LOGS.insert(0, {"time": _now(), "msg": msg, "side": side})
+    _AGENT_LOGS = _AGENT_LOGS[:50]
 
 
 def _tape_children():
@@ -67,7 +66,7 @@ def _tape_children():
             html.Span(row["msg"], className="msg"),
             html.Span((row["side"] or "").upper(), className=f"side {row['side']}"),
         ], className="q-tape-row")
-        for row in _SIM_LOGS[:30]
+        for row in _AGENT_LOGS[:30]
     ]
 
 
@@ -172,8 +171,8 @@ def left_panel():
         html.Div([
             html.Div([
                 html.Div("EQUITY", className="q-wallet-label"),
-                html.Div(id="wallet-value", children="$88,420.00", className="q-wallet-value"),
-                html.Div(id="wallet-delta", children="+$0.00", className="q-wallet-delta"),
+                html.Div(id="wallet-value", children="—", className="q-wallet-value"),
+                html.Div(id="wallet-delta", children="Connect broker", className="q-wallet-delta"),
             ], className="q-wallet", style={"marginBottom": "10px"}),
 
             html.Div("ALPACA CONNECT", className="q-section"),
@@ -374,7 +373,6 @@ def update_clock(_):
     Input("broker-store", "data"),
 )
 def tick_wallet(n, broker_data):
-    global _SIM_WALLET
     if broker.is_connected():
         summary = broker.get_account_summary()
         if summary.get("ok"):
@@ -383,10 +381,8 @@ def tick_wallet(n, broker_data):
             return (f"${eq:,.2f}",
                     f"Cash ${summary['cash']:,.2f}  ·  BP ${summary['buying_power']:,.2f}",
                     f"Broker: Alpaca {mode}")
-    _SIM_WALLET += random.uniform(-12, 28)
-    delta = _SIM_WALLET - 88420.0
-    sign = "+" if delta >= 0 else ""
-    return f"${_SIM_WALLET:,.2f}", f"{sign}${delta:,.2f}  (sim)", "Broker: offline"
+        return "—", "Account error — reconnect", "Broker: error"
+    return "—", "Connect Alpaca for live equity", "Broker: offline"
 
 
 @app.callback(
@@ -705,8 +701,8 @@ def auto_scan_and_trade(_, period):
     prevent_initial_call=True,
 )
 def clear_logs(_):
-    global _SIM_LOGS
-    _SIM_LOGS = []
+    global _AGENT_LOGS
+    _AGENT_LOGS = []
     _push_log("Logs cleared")
     return _tape_children()
 
