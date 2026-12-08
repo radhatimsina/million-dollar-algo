@@ -1,4 +1,4 @@
-"""Core quant analysis: Hurst, HMM regime, volatility, composite signal, VaR."""
+"""Core quant analysis: multi-factor signals, HMM, Hurst, scoring, VaR."""
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Tuple
@@ -31,11 +31,29 @@ def interpret_hurst(h: float) -> str:
     return "RANDOM"
 
 
-def ema_status(data: pd.DataFrame) -> Tuple[str, float]:
+def ema_status(data: pd.DataFrame, span: int = 50) -> Tuple[str, float]:
     close = data["Close"].squeeze()
     price = float(close.iloc[-1])
-    ema50 = float(close.ewm(span=50, adjust=False).mean().iloc[-1])
-    return ("ABOVE" if price > ema50 else "BELOW"), ema50
+    ema = float(close.ewm(span=span, adjust=False).mean().iloc[-1])
+    return ("ABOVE" if price > ema else "BELOW"), ema
+
+
+def rsi(series: pd.Series, period: int = 14) -> float:
+    delta = series.diff()
+    gain = delta.clip(lower=0).rolling(period).mean()
+    loss = (-delta.clip(upper=0)).rolling(period).mean()
+    rs = gain / loss.replace(0, np.nan)
+    val = 100 - (100 / (1 + rs))
+    return float(val.iloc[-1]) if not val.empty and pd.notna(val.iloc[-1]) else 50.0
+
+
+def macd_hist(series: pd.Series) -> float:
+    ema12 = series.ewm(span=12, adjust=False).mean()
+    ema26 = series.ewm(span=26, adjust=False).mean()
+    macd = ema12 - ema26
+    signal = macd.ewm(span=9, adjust=False).mean()
+    hist = macd - signal
+    return float(hist.iloc[-1]) if not hist.empty else 0.0
 
 
 def volatility_regime(data: pd.DataFrame) -> Tuple[str, float, float]:
@@ -46,6 +64,16 @@ def volatility_regime(data: pd.DataFrame) -> Tuple[str, float, float]:
     cur = float(vol.iloc[-1])
     thr = float(vol.median())
     return ("HI_VOL" if cur > thr * 1.15 else "LO_VOL"), cur, thr
+
+
+def momentum_score(data: pd.DataFrame) -> float:
+    """Simple rate-of-change momentum 0-100 scale."""
+    close = data["Close"].squeeze()
+    if len(close) < 22:
+        return 50.0
+    roc = (close.iloc[-1] / close.iloc[-21] - 1) * 100
+    # Map roughly -15%..+15% → 0..100
+    return float(np.clip(50 + roc * 3.0, 0, 100))
 
 
 def hmm_regime(data: pd.DataFrame) -> Tuple[str, Optional[float], Optional[pd.Series]]:
@@ -80,7 +108,6 @@ def hmm_regime(data: pd.DataFrame) -> Tuple[str, Optional[float], Optional[pd.Se
         if best_model is None or best_states is None:
             return "INSUFF", None, None
 
-        # Map state with higher average return to BULL
         state_rets = []
         for st in range(2):
             mask = best_states == st
@@ -93,26 +120,98 @@ def hmm_regime(data: pd.DataFrame) -> Tuple[str, Optional[float], Optional[pd.Se
         return "INSUFF", None, None
 
 
+def compute_score(r: Dict[str, Any]) -> int:
+    """Improved multi-factor score 0-100."""
+    score = 50.0
+
+    # Regime
+    if r.get("bull_bear_regime") == "BULL":
+        score += 12
+    elif r.get("bull_bear_regime") == "BEAR":
+        score -= 12
+
+    # Trend (EMA)
+    if r.get("50_ema_status") == "ABOVE":
+        score += 10
+    else:
+        score -= 8
+
+    # Hurst
+    h = r.get("hurst_exponent", 0.5)
+    if h > 0.58:
+        score += 10
+    elif h > 0.52:
+        score += 5
+    elif h < 0.42:
+        score -= 6
+
+    # Volatility preference (favor calmer for trend following)
+    if r.get("volatility_regime") == "LO_VOL":
+        score += 6
+    elif r.get("volatility_regime") == "HI_VOL":
+        score -= 4
+
+    # RSI
+    rsi_v = r.get("rsi", 50)
+    if 40 <= rsi_v <= 65:
+        score += 5
+    elif rsi_v > 75:
+        score -= 8
+    elif rsi_v < 30:
+        score += 3  # potential bounce
+
+    # MACD histogram
+    macd_h = r.get("macd_hist", 0)
+    if macd_h > 0:
+        score += 5
+    else:
+        score -= 4
+
+    # Momentum
+    mom = r.get("momentum", 50)
+    score += (mom - 50) * 0.15
+
+    return int(max(0, min(100, round(score))))
+
+
 def check_algo_signal(r: Dict[str, Any]) -> str:
-    bull = sum(
-        [
-            r.get("50_ema_status") == "ABOVE",
-            r.get("bull_bear_regime") == "BULL",
-            r.get("hurst_exponent", 0) > 0.50,
-            r.get("volatility_regime") == "LO_VOL",
-        ]
-    )
-    bear = sum(
-        [
-            r.get("50_ema_status") == "BELOW",
-            r.get("bull_bear_regime") == "BEAR",
-            r.get("hurst_exponent", 1) < 0.50,
-            r.get("volatility_regime") == "HI_VOL",
-        ]
-    )
-    if bull >= 3:
+    """Stronger multi-factor signal."""
+    score = r.get("score", 50)
+    bull_votes = 0
+    bear_votes = 0
+
+    if r.get("50_ema_status") == "ABOVE":
+        bull_votes += 1
+    else:
+        bear_votes += 1
+
+    if r.get("bull_bear_regime") == "BULL":
+        bull_votes += 1
+    elif r.get("bull_bear_regime") == "BEAR":
+        bear_votes += 1
+
+    if r.get("hurst_exponent", 0.5) > 0.52:
+        bull_votes += 1
+    elif r.get("hurst_exponent", 0.5) < 0.48:
+        bear_votes += 1
+
+    if r.get("macd_hist", 0) > 0:
+        bull_votes += 1
+    else:
+        bear_votes += 1
+
+    if r.get("rsi", 50) < 35:
+        bull_votes += 1  # oversold bounce bias
+    elif r.get("rsi", 50) > 72:
+        bear_votes += 1
+
+    if score >= 68 and bull_votes >= 3:
         return "BUY"
-    if bear >= 3:
+    if score <= 35 and bear_votes >= 3:
+        return "SELL"
+    if bull_votes >= 4:
+        return "BUY"
+    if bear_votes >= 4:
         return "SELL"
     return "NEUT"
 
@@ -123,11 +222,15 @@ def analyze_ticker(ticker: str, period: str = "1y") -> Dict[str, Any]:
         if len(data) < 50:
             return {"ticker": ticker, "error": "Insufficient data"}
 
+        close = data["Close"].squeeze()
         ema_pos, ema_val = ema_status(data)
-        h = hurst_exponent(data["Close"])
+        h = hurst_exponent(close)
         vol_reg, cur_vol, vol_thr = volatility_regime(data)
         bb_reg, avg_ret, regime_series = hmm_regime(data)
-        price = float(np.squeeze(data["Close"].iloc[-1]))
+        rsi_v = rsi(close)
+        macd_h = macd_hist(close)
+        mom = momentum_score(data)
+        price = float(close.iloc[-1])
 
         result = {
             "ticker": ticker.upper(),
@@ -142,27 +245,13 @@ def analyze_ticker(ticker: str, period: str = "1y") -> Dict[str, Any]:
             "bull_bear_regime": bb_reg,
             "avg_regime_return": None if avg_ret is None else round(float(avg_ret), 4),
             "regime_series": regime_series,
+            "rsi": round(rsi_v, 1),
+            "macd_hist": round(macd_h, 4),
+            "momentum": round(mom, 1),
             "data": data,
         }
+        result["score"] = compute_score(result)
         result["algo_signal"] = check_algo_signal(result)
-
-        # Simple composite score 0-100 for ladder
-        score = 50
-        if result["algo_signal"] == "BUY":
-            score += 25
-        elif result["algo_signal"] == "SELL":
-            score -= 25
-        if result["bull_bear_regime"] == "BULL":
-            score += 10
-        elif result["bull_bear_regime"] == "BEAR":
-            score -= 10
-        if result["hurst_exponent"] > 0.55:
-            score += 8
-        elif result["hurst_exponent"] < 0.45:
-            score -= 5
-        if result["volatility_regime"] == "LO_VOL":
-            score += 5
-        result["score"] = int(max(0, min(100, score)))
         return result
     except Exception as e:
         return {"ticker": ticker, "error": str(e)}
@@ -191,18 +280,16 @@ def perform_sltp_analysis(
                 stop = entry * (1 + var_pct)
                 risk = stop - entry
                 target = entry - reward_ratio * risk
-            out.append(
-                {
-                    "Stock": t.upper(),
-                    "Position": position_type,
-                    "Holding Days": holding_days,
-                    "VaR %": round(var_pct * 100, 2),
-                    "Entry Price": round(entry, 2),
-                    "Stop Loss Price": round(stop, 2),
-                    "Target Price": round(target, 2),
-                    "Reward Ratio": reward_ratio,
-                }
-            )
+            out.append({
+                "Stock": t.upper(),
+                "Position": position_type,
+                "Holding Days": holding_days,
+                "VaR %": round(var_pct * 100, 2),
+                "Entry Price": round(entry, 2),
+                "Stop Loss Price": round(stop, 2),
+                "Target Price": round(target, 2),
+                "Reward Ratio": reward_ratio,
+            })
         except Exception as e:
             out.append({"Stock": t, "Error": str(e)})
     return out
