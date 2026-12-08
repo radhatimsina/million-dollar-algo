@@ -1,6 +1,6 @@
 """
 Million Dollar Algo — High-density quant terminal
-Dark cyberpunk multi-panel dashboard.
+Dark cyberpunk multi-panel dashboard with Alpaca paper/live trading.
 """
 from __future__ import annotations
 
@@ -9,17 +9,14 @@ from datetime import datetime
 from typing import Any, Dict, List
 
 import dash
-from dash import dcc, html, Input, Output, State, no_update
+from dash import dcc, html, Input, Output, State, no_update, callback_context
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
-import pandas as pd
-import numpy as np
 
 from quant.analysis import analyze_ticker, perform_sltp_analysis
-from quant.data import get_stock_bars
+from quant import trading as broker
 from ui.theme import COLORS, CYBER_CSS
 
-# ── App setup ───────────────────────────────────────────────────────────────
 app = dash.Dash(__name__, suppress_callback_exceptions=True)
 app.title = "Million Dollar Algo"
 server = app.server
@@ -45,7 +42,6 @@ app.index_string = f"""
 </html>
 """
 
-# Simulated session state for the "live" feel
 _SIM_WALLET = 88420.0
 _SIM_LOGS: List[Dict[str, str]] = []
 
@@ -57,133 +53,160 @@ def _now() -> str:
 def _push_log(msg: str, side: str = "") -> None:
     global _SIM_LOGS
     _SIM_LOGS.insert(0, {"time": _now(), "msg": msg, "side": side})
-    _SIM_LOGS = _SIM_LOGS[:40]
+    _SIM_LOGS = _SIM_LOGS[:50]
 
 
-# ── Chart builders ──────────────────────────────────────────────────────────
+def _tape_children():
+    return [
+        html.Div([
+            html.Span(row["time"], className="time"),
+            html.Span(row["msg"], className="msg"),
+            html.Span((row["side"] or "").upper(), className=f"side {row['side']}"),
+        ], className="q-tape-row")
+        for row in _SIM_LOGS[:30]
+    ]
+
 
 def build_price_chart(result: Dict[str, Any]) -> go.Figure:
     data = result.get("data")
-    if data is None or data.empty:
+    if data is None or getattr(data, "empty", True):
         fig = go.Figure()
-        fig.update_layout(template="plotly_dark", paper_bgcolor=COLORS["surface2"], plot_bgcolor=COLORS["surface2"], height=280, margin=dict(l=40, r=20, t=30, b=30))
+        fig.update_layout(template="plotly_dark", paper_bgcolor=COLORS["surface2"],
+                          plot_bgcolor=COLORS["surface2"], height=300,
+                          margin=dict(l=40, r=16, t=28, b=24))
         return fig
 
     close = data["Close"].squeeze()
     ema = close.ewm(span=50, adjust=False).mean()
-
-    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.72, 0.28], vertical_spacing=0.03)
-
-    fig.add_trace(
-        go.Candlestick(
-            x=data.index, open=data["Open"], high=data["High"], low=data["Low"], close=data["Close"],
-            increasing_line_color=COLORS["green"], decreasing_line_color=COLORS["red"],
-            increasing_fillcolor=COLORS["green"], decreasing_fillcolor=COLORS["red"],
-            name="Price",
-        ),
-        row=1, col=1,
-    )
-    fig.add_trace(
-        go.Scatter(x=data.index, y=ema, mode="lines", line=dict(color=COLORS["cyan"], width=1.2), name="EMA-50"),
-        row=1, col=1,
-    )
-
-    # Volume
-    colors = [COLORS["green"] if c >= o else COLORS["red"] for o, c in zip(data["Open"], data["Close"])]
-    fig.add_trace(
-        go.Bar(x=data.index, y=data["Volume"], marker_color=colors, opacity=0.55, name="Vol"),
-        row=2, col=1,
-    )
-
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True,
+                        row_heights=[0.72, 0.28], vertical_spacing=0.03)
+    fig.add_trace(go.Candlestick(
+        x=data.index, open=data["Open"], high=data["High"],
+        low=data["Low"], close=data["Close"],
+        increasing_line_color=COLORS["green"], decreasing_line_color=COLORS["red"],
+        increasing_fillcolor=COLORS["green"], decreasing_fillcolor=COLORS["red"],
+        name="Price",
+    ), row=1, col=1)
+    fig.add_trace(go.Scatter(
+        x=data.index, y=ema, mode="lines",
+        line=dict(color=COLORS["cyan"], width=1.2), name="EMA-50"
+    ), row=1, col=1)
+    colors = [COLORS["green"] if c >= o else COLORS["red"]
+              for o, c in zip(data["Open"], data["Close"])]
+    fig.add_trace(go.Bar(
+        x=data.index, y=data["Volume"], marker_color=colors, opacity=0.55, name="Vol"
+    ), row=2, col=1)
     fig.update_layout(
-        template="plotly_dark",
-        paper_bgcolor=COLORS["surface2"],
-        plot_bgcolor=COLORS["surface2"],
-        height=320,
-        margin=dict(l=40, r=16, t=28, b=24),
-        showlegend=False,
+        template="plotly_dark", paper_bgcolor=COLORS["surface2"],
+        plot_bgcolor=COLORS["surface2"], height=300,
+        margin=dict(l=40, r=16, t=28, b=24), showlegend=False,
         xaxis_rangeslider_visible=False,
         font=dict(family="JetBrains Mono, monospace", size=10, color=COLORS["text_dim"]),
-        title=dict(text=f"{result['ticker']}  ·  {result.get('algo_signal', '—')}", font=dict(size=12, color=COLORS["text"]), x=0.02, y=0.98),
+        title=dict(
+            text=f"{result['ticker']}  ·  {result.get('algo_signal', '—')}  ·  score {result.get('score', '—')}",
+            font=dict(size=12, color=COLORS["text"]), x=0.02, y=0.98),
     )
     fig.update_xaxes(gridcolor=COLORS["border"], showgrid=True)
     fig.update_yaxes(gridcolor=COLORS["border"], showgrid=True)
     return fig
 
 
-def build_regime_spark(result: Dict[str, Any]) -> go.Figure:
-    series = result.get("regime_series")
-    fig = go.Figure()
-    if series is not None and len(series) > 0:
-        # Map states to 0/1 for coloring
-        y = series.values.astype(float)
-        fig.add_trace(go.Scatter(
-            x=series.index, y=y, mode="lines",
-            line=dict(color=COLORS["cyan"], width=1),
-            fill="tozeroy", fillcolor="rgba(0,229,255,0.08)",
-        ))
+def build_heatmap(results: List[Dict[str, Any]]) -> go.Figure:
+    valid = [r for r in results if "error" not in r]
+    if not valid:
+        fig = go.Figure()
+        fig.update_layout(template="plotly_dark", paper_bgcolor=COLORS["surface2"],
+                          plot_bgcolor=COLORS["surface2"], height=140,
+                          margin=dict(l=8, r=8, t=8, b=8))
+        return fig
+    ranked = sorted(valid, key=lambda x: x.get("score", 0))
+    syms = [r["ticker"] for r in ranked]
+    scores = [r.get("score", 0) for r in ranked]
+    colors = [
+        COLORS["green"] if s >= 65 else COLORS["red"] if s <= 40 else COLORS["yellow"]
+        for s in scores
+    ]
+    fig = go.Figure(go.Bar(
+        x=scores, y=syms, orientation="h",
+        marker_color=colors, text=scores, textposition="inside",
+        insidetextanchor="middle", textfont=dict(size=10, color="#0a0e14"),
+    ))
     fig.update_layout(
-        template="plotly_dark", paper_bgcolor=COLORS["surface2"], plot_bgcolor=COLORS["surface2"],
-        height=110, margin=dict(l=8, r=8, t=8, b=8), showlegend=False,
-        xaxis=dict(visible=False), yaxis=dict(visible=False),
+        template="plotly_dark", paper_bgcolor=COLORS["surface2"],
+        plot_bgcolor=COLORS["surface2"], height=max(140, 28 * len(syms)),
+        margin=dict(l=50, r=12, t=8, b=8), showlegend=False,
+        xaxis=dict(range=[0, 100], gridcolor=COLORS["border"], title="Score"),
+        yaxis=dict(gridcolor=COLORS["border"]),
+        font=dict(family="JetBrains Mono, monospace", size=10, color=COLORS["text_dim"]),
     )
     return fig
 
-
-# ── Layout helpers ──────────────────────────────────────────────────────────
 
 def header_bar():
     return html.Div([
         html.Div([
             html.Div(className="q-brand-dot"),
             html.Span("MILLION DOLLAR ALGO"),
-            html.Span("// QUANT TERMINAL", style={"color": COLORS["text_muted"], "fontWeight": "400", "marginLeft": "8px"}),
+            html.Span("// QUANT TERMINAL",
+                      style={"color": COLORS["text_muted"], "fontWeight": "400", "marginLeft": "8px"}),
         ], className="q-brand"),
         html.Div([
+            html.Div(id="broker-pill", className="q-status-pill", children="Broker: offline"),
             html.Div([
                 html.Div(id="market-dot", className="q-status-dot open"),
                 html.Span(id="market-label", children="Market status"),
             ], className="q-status-pill"),
-            html.Div(id="clock", className="q-status-pill", style={"fontFamily": "var(--mono)"}),
+            html.Div(id="clock", className="q-status-pill"),
         ], className="q-header-right"),
     ], className="q-header")
 
 
 def left_panel():
     return html.Div([
-        html.Div("WALLET / SESSION", className="q-panel-header"),
+        html.Div("WALLET / BROKER", className="q-panel-header"),
         html.Div([
             html.Div([
                 html.Div("EQUITY", className="q-wallet-label"),
                 html.Div(id="wallet-value", children="$88,420.00", className="q-wallet-value"),
-                html.Div(id="wallet-delta", children="+$0.00  (sim)", className="q-wallet-delta"),
-            ], className="q-wallet", style={"marginBottom": "14px"}),
+                html.Div(id="wallet-delta", children="+$0.00", className="q-wallet-delta"),
+            ], className="q-wallet", style={"marginBottom": "12px"}),
+
+            html.Div("ALPACA CONNECT", className="q-section"),
+            dcc.Input(id="alpaca-key", className="q-input", type="password",
+                      placeholder="API Key", style={"marginBottom": "4px"}),
+            dcc.Input(id="alpaca-secret", className="q-input", type="password",
+                      placeholder="Secret Key", style={"marginBottom": "4px"}),
+            dcc.Dropdown(
+                id="alpaca-mode",
+                options=[{"label": "Paper", "value": "paper"},
+                         {"label": "Live", "value": "live"}],
+                value="paper", clearable=False,
+                style={"marginBottom": "6px", "fontSize": "12px"},
+            ),
+            html.Button("CONNECT", id="btn-connect", className="q-btn primary",
+                        style={"width": "100%", "marginBottom": "10px"}),
+            html.Div(id="connect-status",
+                     style={"fontSize": "11px", "color": COLORS["text_dim"], "marginBottom": "10px"}),
 
             html.Div("SCANNER", className="q-section"),
-            dcc.Input(id="ticker-input", className="q-input", placeholder="AAPL, MSFT, NVDA...", value="AAPL, MSFT, NVDA, TSLA, META", style={"marginBottom": "8px"}),
-            html.Div([
-                dcc.Dropdown(
-                    id="period-select",
-                    options=[{"label": p, "value": p} for p in ["3mo", "6mo", "1y", "2y"]],
-                    value="1y",
-                    clearable=False,
-                    style={"background": COLORS["surface3"], "color": COLORS["text"], "fontSize": "12px", "marginBottom": "8px"},
-                ),
-            ]),
-            html.Button("RUN SCAN", id="run-scan", className="q-btn primary", style={"width": "100%", "marginBottom": "12px"}),
+            dcc.Input(id="ticker-input", className="q-input",
+                      placeholder="AAPL, MSFT, NVDA...",
+                      value="AAPL, MSFT, NVDA, TSLA, META, AMD, GOOGL",
+                      style={"marginBottom": "6px"}),
+            dcc.Dropdown(
+                id="period-select",
+                options=[{"label": p, "value": p} for p in ["3mo", "6mo", "1y", "2y"]],
+                value="1y", clearable=False,
+                style={"marginBottom": "6px", "fontSize": "12px"},
+            ),
+            html.Button("RUN SCAN", id="run-scan", className="q-btn primary",
+                        style={"width": "100%", "marginBottom": "12px"}),
 
             html.Div("LIVE METRICS", className="q-section"),
             html.Div(id="metrics-grid", className="q-metrics"),
 
             html.Div("SCORE LADDER", className="q-section"),
             html.Div(id="score-ladder", className="q-ladder"),
-
-            html.Div("REGIME ORB", className="q-section"),
-            html.Div([
-                html.Div([
-                    html.Div(className="q-orb-core"),
-                ], className="q-orb-ring"),
-            ], className="q-orb"),
         ], className="q-panel-body"),
     ], className="q-panel")
 
@@ -193,63 +216,77 @@ def center_panel():
         html.Div([
             html.Div([
                 html.Div("PRICE / VOLUME", className="q-panel-header"),
-                html.Div(dcc.Graph(id="main-chart", config={"displayModeBar": False}, style={"height": "100%"}), className="q-panel-body", style={"padding": "4px"}),
+                html.Div(dcc.Graph(id="main-chart", config={"displayModeBar": False}),
+                         className="q-panel-body", style={"padding": "4px"}),
             ], className="q-panel"),
             html.Div([
-                html.Div("REGIME + SIGNAL DETAIL", className="q-panel-header"),
-                html.Div([
-                    html.Div(id="signal-detail"),
-                    dcc.Graph(id="regime-spark", config={"displayModeBar": False}),
-                ], className="q-panel-body"),
+                html.Div("SCORE HEATMAP", className="q-panel-header"),
+                html.Div(dcc.Graph(id="heatmap", config={"displayModeBar": False}),
+                         className="q-panel-body", style={"padding": "4px"}),
+                html.Div(id="signal-detail", className="q-panel-body"),
             ], className="q-panel"),
         ], className="q-center-top"),
         html.Div([
             html.Div("MULTI-TICKER OVERVIEW", className="q-panel-header"),
             html.Div(id="overview-table", className="q-panel-body"),
-        ], className="q-panel", style={"height": "180px"}),
+        ], className="q-panel", style={"height": "170px"}),
     ], className="q-center")
 
 
 def right_panel():
     return html.Div([
+        html.Div("ORDER ENTRY", className="q-panel-header"),
+        html.Div([
+            dcc.Input(id="order-symbol", className="q-input", placeholder="Symbol",
+                      style={"marginBottom": "4px"}),
+            dcc.Input(id="order-qty", className="q-input", type="number",
+                      placeholder="Qty", value=1, style={"marginBottom": "4px"}),
+            html.Div([
+                html.Button("BUY", id="btn-buy", className="q-btn primary",
+                            style={"flex": 1, "marginRight": "4px"}),
+                html.Button("SELL", id="btn-sell", className="q-btn danger", style={"flex": 1}),
+            ], style={"display": "flex", "marginBottom": "8px"}),
+            html.Div(id="order-result",
+                     style={"fontSize": "11px", "marginBottom": "8px", "color": COLORS["text_dim"]}),
+        ], className="q-panel-body"),
+
+        html.Div("POSITIONS", className="q-panel-header"),
+        html.Div(id="positions-panel", className="q-panel-body"),
+
         html.Div("AGENT / TRADE TAPE", className="q-panel-header"),
         html.Div(id="trade-tape", className="q-panel-body q-tape"),
 
         html.Div("RISK / SL-TP", className="q-panel-header"),
         html.Div(id="risk-panel", className="q-panel-body"),
 
-        html.Div("QUICK ACTIONS", className="q-panel-header"),
+        html.Div("ACTIONS", className="q-panel-header"),
         html.Div([
-            html.Button("REFRESH", id="refresh-btn", className="q-btn", style={"width": "100%", "marginBottom": "6px"}),
-            html.Button("CLEAR LOGS", id="clear-logs", className="q-btn danger", style={"width": "100%"}),
+            html.Button("REFRESH ACCOUNT", id="btn-refresh-acct", className="q-btn",
+                        style={"width": "100%", "marginBottom": "4px"}),
+            html.Button("CLEAR LOGS", id="clear-logs", className="q-btn danger",
+                        style={"width": "100%"}),
         ], className="q-panel-body"),
     ], className="q-panel")
 
 
 def footer_bar():
     return html.Div([
-        html.Span("MDA v0.2  ·  RESEARCH / PAPER"),
+        html.Span("MDA v0.3  ·  RESEARCH / PAPER / LIVE"),
         html.Span(id="footer-status", children="Ready"),
-        html.Span("Not financial advice"),
+        html.Span("Not financial advice · Trade at your own risk"),
     ], className="q-footer")
 
 
-# ── Full layout ─────────────────────────────────────────────────────────────
 app.layout = html.Div([
     header_bar(),
-    html.Div([
-        left_panel(),
-        center_panel(),
-        right_panel(),
-    ], className="q-main"),
+    html.Div([left_panel(), center_panel(), right_panel()], className="q-main"),
     footer_bar(),
-    dcc.Interval(id="tick", interval=2500, n_intervals=0),
+    dcc.Interval(id="tick", interval=3000, n_intervals=0),
     dcc.Store(id="scan-store"),
     dcc.Store(id="selected-ticker"),
+    dcc.Store(id="broker-store"),
 ], className="q-shell")
 
-
-# ── Callbacks ───────────────────────────────────────────────────────────────
 
 @app.callback(
     Output("clock", "children"),
@@ -259,10 +296,8 @@ app.layout = html.Div([
 )
 def update_clock(_):
     now = datetime.now()
-    label = now.strftime("%H:%M:%S ET")
-    # Simple market hours approximation (weekday 9:30-16:00 ET rough)
-    wd = now.weekday()
-    mins = now.hour * 60 + now.minute
+    label = now.strftime("%H:%M:%S")
+    wd, mins = now.weekday(), now.hour * 60 + now.minute
     if wd < 5 and 570 <= mins <= 960:
         return label, "Market open", "q-status-dot open"
     return label, "Market closed", "q-status-dot closed"
@@ -271,23 +306,52 @@ def update_clock(_):
 @app.callback(
     Output("wallet-value", "children"),
     Output("wallet-delta", "children"),
+    Output("broker-pill", "children"),
     Input("tick", "n_intervals"),
-    State("scan-store", "data"),
+    Input("broker-store", "data"),
 )
-def tick_wallet(n, store):
+def tick_wallet(n, broker_data):
     global _SIM_WALLET
-    # Small simulated drift for visual life
-    drift = random.uniform(-18, 42)
-    _SIM_WALLET += drift
+    if broker.is_connected():
+        summary = broker.get_account_summary()
+        if summary.get("ok"):
+            eq = summary["equity"]
+            mode = "PAPER" if summary.get("paper") else "LIVE"
+            return (f"${eq:,.2f}",
+                    f"Cash ${summary['cash']:,.2f}  ·  BP ${summary['buying_power']:,.2f}",
+                    f"Broker: Alpaca {mode}")
+    _SIM_WALLET += random.uniform(-12, 28)
     delta = _SIM_WALLET - 88420.0
     sign = "+" if delta >= 0 else ""
-    return f"${_SIM_WALLET:,.2f}", f"{sign}${delta:,.2f}  (sim session)"
+    return f"${_SIM_WALLET:,.2f}", f"{sign}${delta:,.2f}  (sim)", "Broker: offline"
+
+
+@app.callback(
+    Output("broker-store", "data"),
+    Output("connect-status", "children"),
+    Output("trade-tape", "children", allow_duplicate=True),
+    Input("btn-connect", "n_clicks"),
+    State("alpaca-key", "value"),
+    State("alpaca-secret", "value"),
+    State("alpaca-mode", "value"),
+    prevent_initial_call=True,
+)
+def connect_broker(n, key, secret, mode):
+    if not key or not secret:
+        return no_update, "Enter API key + secret", no_update
+    paper = (mode or "paper") == "paper"
+    res = broker.connect_alpaca(key.strip(), secret.strip(), paper=paper)
+    if res.get("ok"):
+        _push_log(f"Connected {res['broker']}  equity=${res['equity']:,.2f}", "buy")
+        return res, f"Connected · {res['broker']} · ${res['equity']:,.2f}", _tape_children()
+    _push_log(f"Connect failed: {res.get('error')}", "sell")
+    return None, f"Error: {res.get('error')}", _tape_children()
 
 
 @app.callback(
     Output("scan-store", "data"),
     Output("footer-status", "children"),
-    Output("trade-tape", "children"),
+    Output("trade-tape", "children", allow_duplicate=True),
     Input("run-scan", "n_clicks"),
     State("ticker-input", "value"),
     State("period-select", "value"),
@@ -298,53 +362,48 @@ def run_scan(n, tickers_raw, period):
         return no_update, "No tickers", no_update
     tickers = [t.strip().upper() for t in tickers_raw.replace(",", " ").split() if t.strip()]
     results = []
-    for t in tickers[:12]:
+    for t in tickers[:15]:
         r = analyze_ticker(t, period or "1y")
         results.append(r)
         if "error" not in r:
-            _push_log(f"SCAN {t} → {r.get('algo_signal')}  score={r.get('score')}", r.get("algo_signal", "").lower())
+            _push_log(
+                f"SCAN {t} → {r.get('algo_signal')} score={r.get('score')} RSI={r.get('rsi')}",
+                (r.get("algo_signal") or "").lower(),
+            )
         else:
             _push_log(f"SCAN {t} failed: {r.get('error')}", "sell")
-
-    tape = [
-        html.Div([
-            html.Span(row["time"], className="time"),
-            html.Span(row["msg"], className="msg"),
-            html.Span(row["side"].upper() if row["side"] else "", className=f"side {row['side']}"),
-        ], className="q-tape-row")
-        for row in _SIM_LOGS[:25]
-    ]
-    return results, f"Scanned {len(results)} symbols", tape
+    return results, f"Scanned {len(results)} symbols", _tape_children()
 
 
 @app.callback(
     Output("main-chart", "figure"),
-    Output("regime-spark", "figure"),
+    Output("heatmap", "figure"),
     Output("metrics-grid", "children"),
     Output("score-ladder", "children"),
     Output("signal-detail", "children"),
     Output("overview-table", "children"),
     Output("risk-panel", "children"),
     Output("selected-ticker", "data"),
+    Output("order-symbol", "value"),
     Input("scan-store", "data"),
 )
 def render_results(store):
-    empty_fig = go.Figure()
-    empty_fig.update_layout(template="plotly_dark", paper_bgcolor=COLORS["surface2"], plot_bgcolor=COLORS["surface2"], height=280, margin=dict(l=20, r=20, t=20, b=20))
+    empty = go.Figure()
+    empty.update_layout(template="plotly_dark", paper_bgcolor=COLORS["surface2"],
+                        plot_bgcolor=COLORS["surface2"], height=280,
+                        margin=dict(l=20, r=20, t=20, b=20))
 
     if not store:
-        return empty_fig, empty_fig, [], [], html.Div("Run a scan to populate"), html.Div("—"), html.Div("—"), None
+        return empty, empty, [], [], html.Div("Run a scan"), html.Div("—"), html.Div("—"), None, no_update
 
     valid = [r for r in store if "error" not in r]
     if not valid:
-        return empty_fig, empty_fig, [], [], html.Div("All symbols failed"), html.Div("—"), html.Div("—"), None
+        return empty, empty, [], [], html.Div("All failed"), html.Div("—"), html.Div("—"), None, no_update
 
-    # Primary = highest score
     primary = max(valid, key=lambda x: x.get("score", 0))
     main_fig = build_price_chart(primary)
-    regime_fig = build_regime_spark(primary)
+    heat_fig = build_heatmap(valid)
 
-    # Metrics
     def metric(label, val, cls=""):
         return html.Div([
             html.Div(label, className="label"),
@@ -355,14 +414,21 @@ def render_results(store):
     sig_cls = "bull" if sig == "BUY" else "bear" if sig == "SELL" else "neut"
     metrics = [
         metric("SIGNAL", sig, sig_cls),
-        metric("HMM", primary.get("bull_bear_regime", "—"), "bull" if primary.get("bull_bear_regime") == "BULL" else "bear"),
-        metric("HURST", f"{primary.get('hurst_exponent', 0):.3f}", "bull" if primary.get("hurst_exponent", 0.5) > 0.55 else "bear" if primary.get("hurst_exponent", 0.5) < 0.45 else "neut"),
-        metric("EMA-50", primary.get("50_ema_status", "—"), "bull" if primary.get("50_ema_status") == "ABOVE" else "bear"),
-        metric("VOL", primary.get("volatility_regime", "—"), "bull" if primary.get("volatility_regime") == "LO_VOL" else "bear"),
-        metric("SCORE", primary.get("score", 0), "bull" if primary.get("score", 0) >= 65 else "bear" if primary.get("score", 0) <= 40 else "neut"),
+        metric("HMM", primary.get("bull_bear_regime", "—"),
+               "bull" if primary.get("bull_bear_regime") == "BULL" else "bear"),
+        metric("HURST", f"{primary.get('hurst_exponent', 0):.3f}",
+               "bull" if primary.get("hurst_exponent", 0.5) > 0.55
+               else "bear" if primary.get("hurst_exponent", 0.5) < 0.45 else "neut"),
+        metric("RSI", primary.get("rsi", "—"),
+               "bull" if (primary.get("rsi") or 50) < 35
+               else "bear" if (primary.get("rsi") or 50) > 70 else "neut"),
+        metric("MACD", f"{primary.get('macd_hist', 0):.3f}",
+               "bull" if (primary.get("macd_hist") or 0) > 0 else "bear"),
+        metric("SCORE", primary.get("score", 0),
+               "bull" if primary.get("score", 0) >= 65
+               else "bear" if primary.get("score", 0) <= 40 else "neut"),
     ]
 
-    # Score ladder
     ranked = sorted(valid, key=lambda x: x.get("score", 0), reverse=True)
     ladder = []
     for i, r in enumerate(ranked[:10], 1):
@@ -374,46 +440,132 @@ def render_results(store):
             html.Span(str(sc), className=f"score {cls}"),
         ], className="q-ladder-row"))
 
-    # Signal detail
     detail = html.Div([
         html.Div([
-            html.Span(primary["ticker"], style={"fontWeight": "700", "fontSize": "16px", "marginRight": "10px"}),
+            html.Span(primary["ticker"],
+                      style={"fontWeight": "700", "fontSize": "15px", "marginRight": "8px"}),
             html.Span(sig, className=f"q-badge {sig.lower()}"),
-        ], style={"marginBottom": "10px"}),
-        html.Div(f"Price  ${primary.get('current_price', 0):,.2f}", style={"fontFamily": "var(--mono)", "marginBottom": "4px"}),
-        html.Div(f"EMA-50  {primary.get('50_ema_status')}  ({primary.get('50_ema')})", style={"fontFamily": "var(--mono)", "color": COLORS["text_dim"], "marginBottom": "4px"}),
-        html.Div(f"Hurst  {primary.get('hurst_exponent')}  ·  {primary.get('hurst_interpretation')}", style={"fontFamily": "var(--mono)", "color": COLORS["text_dim"], "marginBottom": "4px"}),
-        html.Div(f"Regime  {primary.get('bull_bear_regime')}  ·  Vol {primary.get('volatility_regime')}", style={"fontFamily": "var(--mono)", "color": COLORS["text_dim"]}),
+        ], style={"marginBottom": "8px"}),
+        html.Div(
+            f"${primary.get('current_price', 0):,.2f}  ·  EMA {primary.get('50_ema_status')}  ·  {primary.get('hurst_interpretation')}",
+            style={"fontFamily": "var(--mono)", "color": COLORS["text_dim"], "fontSize": "11px"}),
+        html.Div(
+            f"RSI {primary.get('rsi')}  ·  Mom {primary.get('momentum')}  ·  Vol {primary.get('volatility_regime')}",
+            style={"fontFamily": "var(--mono)", "color": COLORS["text_dim"], "fontSize": "11px", "marginTop": "3px"}),
     ])
 
-    # Overview table
     rows = [
         html.Div([
-            html.Span(r["ticker"], style={"fontWeight": "600", "width": "60px", "display": "inline-block"}),
-            html.Span(f"${r.get('current_price', 0):,.2f}", style={"width": "80px", "display": "inline-block", "fontFamily": "var(--mono)"}),
-            html.Span(r.get("algo_signal", "—"), className=f"q-badge {(r.get('algo_signal') or 'neut').lower()}"),
-            html.Span(str(r.get("score", 0)), style={"marginLeft": "10px", "fontFamily": "var(--mono)"}),
-        ], style={"padding": "4px 0", "borderBottom": f"1px solid {COLORS['border']}"})
+            html.Span(r["ticker"], style={"fontWeight": "600", "width": "58px", "display": "inline-block"}),
+            html.Span(f"${r.get('current_price', 0):,.2f}",
+                      style={"width": "78px", "display": "inline-block", "fontFamily": "var(--mono)"}),
+            html.Span(r.get("algo_signal", "—"),
+                      className=f"q-badge {(r.get('algo_signal') or 'neut').lower()}"),
+            html.Span(f"  {r.get('score', 0)}", style={"fontFamily": "var(--mono)"}),
+            html.Span(f"  RSI {r.get('rsi', '—')}",
+                      style={"fontFamily": "var(--mono)", "color": COLORS["text_muted"]}),
+        ], style={"padding": "3px 0", "borderBottom": f"1px solid {COLORS['border']}"})
         for r in ranked
     ]
-    overview = html.Div(rows)
 
-    # Risk panel for primary
     try:
-        risk = perform_sltp_analysis([primary["ticker"]], holding_days=10, position_type="long", reward_ratio=2.0)
+        risk = perform_sltp_analysis([primary["ticker"]], 10, "long", 2.0)
         if risk and "Error" not in risk[0]:
             rk = risk[0]
             risk_ui = html.Div([
-                html.Div(f"Entry   ${rk['Entry Price']}", style={"fontFamily": "var(--mono)", "marginBottom": "3px"}),
-                html.Div(f"Stop    ${rk['Stop Loss Price']}  (VaR {rk['VaR %']}%)", style={"fontFamily": "var(--mono)", "color": COLORS["red"], "marginBottom": "3px"}),
-                html.Div(f"Target  ${rk['Target Price']}  (R:R {rk['Reward Ratio']})", style={"fontFamily": "var(--mono)", "color": COLORS["green"]}),
+                html.Div(f"Entry  ${rk['Entry Price']}",
+                         style={"fontFamily": "var(--mono)", "marginBottom": "2px"}),
+                html.Div(f"Stop   ${rk['Stop Loss Price']}  (VaR {rk['VaR %']}%)",
+                         style={"fontFamily": "var(--mono)", "color": COLORS["red"], "marginBottom": "2px"}),
+                html.Div(f"Target ${rk['Target Price']}  (R:R {rk['Reward Ratio']})",
+                         style={"fontFamily": "var(--mono)", "color": COLORS["green"]}),
             ])
         else:
-            risk_ui = html.Div("Risk calc unavailable", style={"color": COLORS["text_muted"]})
+            risk_ui = html.Div("Risk unavailable", style={"color": COLORS["text_muted"]})
     except Exception:
-        risk_ui = html.Div("Risk calc error", style={"color": COLORS["text_muted"]})
+        risk_ui = html.Div("Risk error", style={"color": COLORS["text_muted"]})
 
-    return main_fig, regime_fig, metrics, ladder, detail, overview, risk_ui, primary["ticker"]
+    return (main_fig, heat_fig, metrics, ladder, detail, html.Div(rows),
+            risk_ui, primary["ticker"], primary["ticker"])
+
+
+@app.callback(
+    Output("order-result", "children"),
+    Output("trade-tape", "children", allow_duplicate=True),
+    Output("positions-panel", "children", allow_duplicate=True),
+    Input("btn-buy", "n_clicks"),
+    Input("btn-sell", "n_clicks"),
+    State("order-symbol", "value"),
+    State("order-qty", "value"),
+    prevent_initial_call=True,
+)
+def place_order(buy_n, sell_n, symbol, qty):
+    ctx = callback_context
+    if not ctx.triggered or not symbol:
+        return no_update, no_update, no_update
+    side = "buy" if "btn-buy" in ctx.triggered[0]["prop_id"] else "sell"
+    try:
+        qty = float(qty or 1)
+    except Exception:
+        qty = 1.0
+
+    res = broker.place_market_order(symbol.strip().upper(), qty, side)
+    if res.get("ok"):
+        _push_log(f"ORDER {side.upper()} {res['qty']} {res['symbol']} → {res['status']}", side)
+        msg = f"✓ {side.upper()} {res['qty']} {res['symbol']} ({res['status']})"
+    else:
+        _push_log(f"ORDER FAIL {side.upper()} {symbol}: {res.get('error')}", "sell")
+        msg = f"✗ {res.get('error')}"
+
+    positions = broker.get_positions()
+    if positions:
+        pos_ui = html.Div([
+            html.Div([
+                html.Span(p["symbol"], style={"fontWeight": "600", "marginRight": "6px"}),
+                html.Span(f"{p['qty']:.2f}", style={"fontFamily": "var(--mono)", "marginRight": "6px"}),
+                html.Span(
+                    f"${p['unrealized_pl']:+.2f}",
+                    style={"fontFamily": "var(--mono)",
+                           "color": COLORS["green"] if p["unrealized_pl"] >= 0 else COLORS["red"]},
+                ),
+            ], style={"marginBottom": "3px", "fontSize": "11px"})
+            for p in positions
+        ])
+    else:
+        pos_ui = html.Div(
+            "No positions" if broker.is_connected() else "Connect broker",
+            style={"color": COLORS["text_muted"], "fontSize": "11px"},
+        )
+
+    return msg, _tape_children(), pos_ui
+
+
+@app.callback(
+    Output("positions-panel", "children"),
+    Input("btn-refresh-acct", "n_clicks"),
+    Input("broker-store", "data"),
+    Input("tick", "n_intervals"),
+)
+def refresh_positions(n, broker_data, tick):
+    if not broker.is_connected():
+        return html.Div("Connect Alpaca to see positions",
+                        style={"color": COLORS["text_muted"], "fontSize": "11px"})
+    positions = broker.get_positions()
+    if not positions:
+        return html.Div("No open positions",
+                        style={"color": COLORS["text_muted"], "fontSize": "11px"})
+    return html.Div([
+        html.Div([
+            html.Span(p["symbol"], style={"fontWeight": "600", "marginRight": "6px"}),
+            html.Span(f"{p['qty']:.2f}", style={"fontFamily": "var(--mono)", "marginRight": "6px"}),
+            html.Span(
+                f"${p['unrealized_pl']:+.2f} ({p['unrealized_plpc']:+.1f}%)",
+                style={"fontFamily": "var(--mono)",
+                       "color": COLORS["green"] if p["unrealized_pl"] >= 0 else COLORS["red"]},
+            ),
+        ], style={"marginBottom": "3px", "fontSize": "11px"})
+        for p in positions
+    ])
 
 
 @app.callback(
@@ -425,7 +577,7 @@ def clear_logs(_):
     global _SIM_LOGS
     _SIM_LOGS = []
     _push_log("Logs cleared")
-    return [html.Div([html.Span(_SIM_LOGS[0]["time"], className="time"), html.Span(_SIM_LOGS[0]["msg"], className="msg")], className="q-tape-row")]
+    return _tape_children()
 
 
 if __name__ == "__main__":
