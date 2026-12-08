@@ -918,7 +918,7 @@ def restore_settings(_, data):
     Output("perf-panel", "children", allow_duplicate=True),
     Input("init-tick", "n_intervals"),
     State("journal-store", "data"),
-    prevent_initial_call=False,
+    prevent_initial_call="initial_duplicate",
 )
 def restore_journal(_, journal_data):
     """On page load restore journal from localStorage into Python risk state."""
