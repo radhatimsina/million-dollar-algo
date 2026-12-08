@@ -12,6 +12,13 @@ from datetime import datetime
 from typing import Any, Dict, List
 from zoneinfo import ZoneInfo
 
+# Load .env early so DATABASE_URL is available before cache module initialises
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
+
 import dash
 import json as _json
 from dash import dcc, html, Input, Output, State, MATCH, ALL, no_update, callback_context, clientside_callback
@@ -23,6 +30,7 @@ from quant import trading as broker
 from quant.trending import get_trending, fetch_news_headlines
 from quant import risk_engine as risk
 from quant.ui_bridge import manual_order, positions_ui, run_auto_cycle, perf_text
+from quant import cache as db
 from ui.theme import COLORS, CYBER_CSS, apply_theme
 
 app = dash.Dash(__name__, suppress_callback_exceptions=True)
@@ -478,11 +486,45 @@ app.layout = html.Div([
     html.Div(id="activity-banner", className="q-activity-banner"),
     html.Div([left_panel(), center_panel(), right_panel()], className="q-main"),
     footer_bar(),
+    # ── Ticker detail drawer (slide-in overlay) ────────────────────────────
+    html.Div([
+        html.Div([
+            html.Div([
+                html.Span(id="drawer-ticker", style={"fontFamily": "var(--mono)", "fontWeight": "700",
+                                                      "fontSize": "16px", "color": "var(--cyan)"}),
+                html.Span(id="drawer-price", style={"fontFamily": "var(--mono)", "fontSize": "14px",
+                                                     "marginLeft": "12px", "color": "var(--text)"}),
+                html.Span(id="drawer-change", style={"fontFamily": "var(--mono)", "fontSize": "12px",
+                                                      "marginLeft": "8px"}),
+                html.Button("✕", id="btn-drawer-close", className="q-btn",
+                            style={"marginLeft": "auto", "padding": "2px 8px", "fontSize": "14px"},
+                            n_clicks=0),
+            ], style={"display": "flex", "alignItems": "center", "marginBottom": "10px"}),
+            dcc.Graph(id="drawer-chart", config={"displayModeBar": False},
+                      style={"height": "180px", "marginBottom": "8px"}),
+            html.Div(id="drawer-stats", style={"fontSize": "11px"}),
+            html.Hr(style={"borderColor": "var(--border)", "margin": "10px 0"}),
+            html.Div([
+                html.Span("Alert when price goes", style={"fontSize": "11px", "color": "var(--text-dim)"}),
+                dcc.Input(id="alert-price-input", type="number", placeholder="target $",
+                          className="q-input", style={"width": "90px", "margin": "0 6px", "fontSize": "11px"}),
+                dcc.Dropdown(id="alert-type-select",
+                             options=[{"label": "above ↑", "value": "above"},
+                                      {"label": "below ↓", "value": "below"}],
+                             value="above", clearable=False,
+                             style={"width": "100px", "fontSize": "11px", "display": "inline-block"}),
+                html.Button("Set Alert", id="btn-set-alert", className="q-btn",
+                            style={"marginLeft": "6px", "fontSize": "11px"}, n_clicks=0),
+            ], style={"display": "flex", "alignItems": "center", "flexWrap": "wrap", "gap": "4px"}),
+            html.Div(id="drawer-alerts", style={"marginTop": "8px", "fontSize": "10px"}),
+        ], className="q-drawer-inner"),
+    ], id="ticker-drawer", className="q-drawer q-drawer-hidden"),
     # Intervals
     dcc.Interval(id="tick", interval=3000, n_intervals=0),
     dcc.Interval(id="auto-tick", interval=15 * 60 * 1000, n_intervals=0),
     dcc.Interval(id="init-tick", interval=200, max_intervals=1, n_intervals=0),
     dcc.Interval(id="news-tick", interval=5 * 60 * 1000, n_intervals=0),
+    dcc.Interval(id="quotes-tick", interval=15 * 1000, n_intervals=0),
     # Stores — memory
     dcc.Store(id="scan-store"),
     dcc.Store(id="selected-ticker"),
@@ -492,6 +534,7 @@ app.layout = html.Div([
     dcc.Store(id="activity-store", data={"banner": "", "entries": []}),
     dcc.Store(id="news-store", data=[]),
     dcc.Store(id="wl-pending", data=None),
+    dcc.Store(id="drawer-ticker-store", data=None),
     # Stores — persisted in browser localStorage
     dcc.Store(id="settings-store", storage_type="local"),
     dcc.Store(id="journal-store", storage_type="local", data=[]),
@@ -689,16 +732,50 @@ def update_watchlist(pending, current):
 @app.callback(
     Output("watchlist-display", "children"),
     Input("watchlist-store", "data"),
+    Input("quotes-tick", "n_intervals"),
 )
-def render_watchlist(tickers):
+def render_watchlist(tickers, _n):
     if not tickers:
         return html.Div("No tickers yet", className="q-hint",
                         style={"fontSize": "10px", "padding": "4px 0"})
+    # Fetch live quotes for all tickers at once
+    quotes: Dict[str, Any] = {}
+    try:
+        import yfinance as yf
+        data = yf.download(tickers, period="2d", interval="1d",
+                           progress=False, threads=True, auto_adjust=True)
+        close = data.get("Close") if hasattr(data, "get") else data["Close"]
+        for t in tickers:
+            try:
+                col = close[t] if t in close.columns else close
+                prev, last = float(col.iloc[-2]), float(col.iloc[-1])
+                chg = (last - prev) / prev * 100
+                quotes[t] = (last, chg)
+            except Exception:
+                quotes[t] = (None, None)
+    except Exception:
+        pass
+
     rows = []
     for t in tickers:
+        price, chg = quotes.get(t, (None, None))
+        if price is not None:
+            price_str = f"${price:,.2f}"
+            chg_str = f"{chg:+.2f}%"
+            chg_color = "var(--green)" if chg >= 0 else "var(--red)"
+        else:
+            price_str, chg_str, chg_color = "—", "", "var(--text-dim)"
         rows.append(html.Div([
             html.Span(t, className="q-wl-ticker"),
             html.Div([
+                html.Span(price_str, style={"fontFamily": "var(--mono)", "fontSize": "11px",
+                                            "color": "var(--text)", "marginRight": "4px"}),
+                html.Span(chg_str, style={"fontFamily": "var(--mono)", "fontSize": "10px",
+                                          "color": chg_color}),
+            ], style={"flex": "1", "textAlign": "right"}),
+            html.Div([
+                html.Button("⤢", id={"type": "wl-detail-btn", "index": t},
+                            className="q-wl-btn", n_clicks=0, title=f"Detail {t}"),
                 html.Button("→", id={"type": "wl-select-btn", "index": t},
                             className="q-wl-btn", n_clicks=0, title=f"Load {t}"),
                 html.Button("✕", id={"type": "wl-remove-btn", "index": t},
@@ -742,6 +819,197 @@ def remove_from_watchlist(clicks, current):
     ticker = _json.loads(prop.split(".")[0]).get("index", "").upper()
     tickers = [t for t in (current or []) if t != ticker]
     return tickers
+
+
+# ── Ticker detail drawer ───────────────────────────────────────────────────────
+@app.callback(
+    Output("drawer-ticker-store", "data"),
+    Input({"type": "wl-detail-btn", "index": ALL}, "n_clicks"),
+    prevent_initial_call=True,
+)
+def open_drawer(clicks):
+    ctx = callback_context
+    if not ctx.triggered or not any(clicks):
+        return no_update
+    prop = ctx.triggered[0]["prop_id"]
+    if not ctx.triggered[0]["value"]:
+        return no_update
+    return _json.loads(prop.split(".")[0]).get("index", "").upper() or no_update
+
+
+@app.callback(
+    Output("ticker-drawer", "className"),
+    Output("drawer-ticker", "children"),
+    Output("drawer-price", "children"),
+    Output("drawer-change", "children"),
+    Output("drawer-change", "style"),
+    Output("drawer-chart", "figure"),
+    Output("drawer-stats", "children"),
+    Output("drawer-alerts", "children"),
+    Input("drawer-ticker-store", "data"),
+    Input("btn-drawer-close", "n_clicks"),
+    prevent_initial_call=True,
+)
+def render_drawer(ticker, close_n):
+    ctx = callback_context
+    triggered = ctx.triggered[0]["prop_id"] if ctx.triggered else ""
+    hidden_cls = "q-drawer q-drawer-hidden"
+    visible_cls = "q-drawer"
+
+    if "btn-drawer-close" in triggered or not ticker:
+        return hidden_cls, no_update, no_update, no_update, no_update, no_update, no_update, no_update
+
+    # Fetch info from cache → fallback yfinance
+    info = db.get_ticker_info(ticker)
+    if not info:
+        try:
+            import yfinance as yf
+            raw = yf.Ticker(ticker).info
+            db.save_ticker_info(ticker, raw)
+            info = db.get_ticker_info(ticker)
+            if not info:
+                info = {"ticker": ticker}
+        except Exception:
+            info = {"ticker": ticker}
+
+    # Fetch OHLCV for mini chart
+    bars = db.get_ohlcv(ticker, "1mo")
+    fig = go.Figure()
+    if not bars:
+        try:
+            import yfinance as yf
+            df = yf.download(ticker, period="1mo", interval="1d",
+                             progress=False, auto_adjust=True)
+            if not df.empty:
+                db.save_ohlcv(ticker, "1mo", df)
+                bars = db.get_ohlcv(ticker, "1mo")
+        except Exception:
+            pass
+    if bars:
+        dates = [b["bar_date"] for b in bars]
+        closes = [float(b["close"]) for b in bars]
+        color = "var(--green)" if closes[-1] >= closes[0] else "var(--red)"
+        fig.add_trace(go.Scatter(x=dates, y=closes, mode="lines",
+                                 line={"color": color, "width": 1.5},
+                                 fill="tozeroy",
+                                 fillcolor="rgba(0,229,255,0.07)" if color == "var(--green)" else "rgba(255,59,48,0.07)"))
+        price = closes[-1]
+        chg = (closes[-1] - closes[0]) / closes[0] * 100
+    else:
+        price, chg = None, None
+
+    fig.update_layout(
+        paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+        margin={"l": 0, "r": 0, "t": 0, "b": 0},
+        xaxis={"showgrid": False, "showticklabels": False, "zeroline": False},
+        yaxis={"showgrid": False, "showticklabels": True, "zeroline": False,
+               "tickfont": {"size": 9}, "tickprefix": "$"},
+        showlegend=False,
+    )
+
+    price_str = f"${price:,.2f}" if price else "—"
+    chg_str = f"{chg:+.2f}%" if chg is not None else ""
+    chg_style = {"color": "var(--green)" if (chg or 0) >= 0 else "var(--red)",
+                 "fontFamily": "var(--mono)", "fontSize": "12px", "marginLeft": "8px"}
+
+    # Stats grid
+    def _stat(label, val):
+        return html.Div([
+            html.Span(label, style={"color": "var(--text-dim)", "marginRight": "4px"}),
+            html.Span(str(val) if val else "—", style={"color": "var(--text)", "fontFamily": "var(--mono)"}),
+        ], style={"marginBottom": "3px"})
+
+    pe = info.get("pe_ratio")
+    stats = html.Div([
+        html.Div([
+            _stat("Sector", info.get("sector")),
+            _stat("P/E", f"{pe:.1f}" if pe else None),
+            _stat("EPS", info.get("eps")),
+            _stat("Beta", info.get("beta")),
+        ], style={"flex": 1}),
+        html.Div([
+            _stat("52W H", f"${info.get('week52_high', 0):,.2f}" if info.get("week52_high") else None),
+            _stat("52W L", f"${info.get('week52_low', 0):,.2f}" if info.get("week52_low") else None),
+            _stat("Rating", (info.get("analyst_rating") or "").upper()),
+            _stat("Target", f"${info.get('target_price', 0):,.2f}" if info.get("target_price") else None),
+        ], style={"flex": 1}),
+    ], style={"display": "flex", "gap": "8px"})
+
+    # Active alerts
+    alerts = db.get_alerts(ticker)
+    alert_rows = []
+    for a in alerts:
+        if not a.get("triggered"):
+            alert_rows.append(html.Div([
+                html.Span(f"{a['alert_type'].upper()} ${float(a['target_price']):,.2f}",
+                          style={"color": "var(--cyan)", "fontFamily": "var(--mono)"}),
+                html.Button("✕", id={"type": "del-alert-btn", "index": str(a["id"])},
+                            className="q-wl-btn", n_clicks=0,
+                            style={"marginLeft": "6px", "fontSize": "10px"}),
+            ], style={"marginBottom": "3px"}))
+    alerts_div = html.Div(alert_rows) if alert_rows else html.Div("No active alerts",
+                          style={"color": "var(--text-dim)", "fontSize": "10px"})
+
+    return visible_cls, ticker, price_str, chg_str, chg_style, fig, stats, alerts_div
+
+
+# ── Price alerts ───────────────────────────────────────────────────────────────
+@app.callback(
+    Output("drawer-alerts", "children", allow_duplicate=True),
+    Input("btn-set-alert", "n_clicks"),
+    State("drawer-ticker-store", "data"),
+    State("alert-price-input", "value"),
+    State("alert-type-select", "value"),
+    prevent_initial_call=True,
+)
+def set_alert(n, ticker, price, atype):
+    if not n or not ticker or price is None:
+        return no_update
+    db.save_alert(ticker, atype or "above", float(price))
+    # Re-render alert list
+    alerts = db.get_alerts(ticker)
+    rows = []
+    for a in alerts:
+        if not a.get("triggered"):
+            rows.append(html.Div([
+                html.Span(f"{a['alert_type'].upper()} ${float(a['target_price']):,.2f}",
+                          style={"color": "var(--cyan)", "fontFamily": "var(--mono)"}),
+                html.Button("✕", id={"type": "del-alert-btn", "index": str(a["id"])},
+                            className="q-wl-btn", n_clicks=0,
+                            style={"marginLeft": "6px", "fontSize": "10px"}),
+            ], style={"marginBottom": "3px"}))
+    return html.Div(rows) if rows else html.Div("No active alerts",
+                    style={"color": "var(--text-dim)", "fontSize": "10px"})
+
+
+@app.callback(
+    Output("drawer-alerts", "children", allow_duplicate=True),
+    Input({"type": "del-alert-btn", "index": ALL}, "n_clicks"),
+    State("drawer-ticker-store", "data"),
+    prevent_initial_call=True,
+)
+def delete_alert_cb(clicks, ticker):
+    ctx = callback_context
+    if not ctx.triggered or not any(clicks):
+        return no_update
+    prop = ctx.triggered[0]["prop_id"]
+    if not ctx.triggered[0]["value"]:
+        return no_update
+    alert_id = int(_json.loads(prop.split(".")[0]).get("index", 0))
+    db.delete_alert(alert_id)
+    alerts = db.get_alerts(ticker or "")
+    rows = []
+    for a in alerts:
+        if not a.get("triggered"):
+            rows.append(html.Div([
+                html.Span(f"{a['alert_type'].upper()} ${float(a['target_price']):,.2f}",
+                          style={"color": "var(--cyan)", "fontFamily": "var(--mono)"}),
+                html.Button("✕", id={"type": "del-alert-btn", "index": str(a["id"])},
+                            className="q-wl-btn", n_clicks=0,
+                            style={"marginLeft": "6px", "fontSize": "10px"}),
+            ], style={"marginBottom": "3px"}))
+    return html.Div(rows) if rows else html.Div("No active alerts",
+                    style={"color": "var(--text-dim)", "fontSize": "10px"})
 
 
 @app.callback(

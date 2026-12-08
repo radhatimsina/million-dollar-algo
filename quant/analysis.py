@@ -252,6 +252,18 @@ def analyze_ticker(ticker: str, period: str = "1y") -> Dict[str, Any]:
         }
         result["score"] = compute_score(result)
         result["algo_signal"] = check_algo_signal(result)
+        # Write-through cache for backtest results
+        try:
+            from quant.cache import save_backtest
+            save_backtest(ticker, period, {
+                "score": result["score"],
+                "regime": result["bull_bear_regime"],
+                "signal": result["algo_signal"],
+                "metrics": {k: v for k, v in result.items()
+                            if k not in ("data", "regime_series") and not hasattr(v, "shape")},
+            })
+        except Exception:
+            pass
         return result
     except Exception as e:
         return {"ticker": ticker, "error": str(e)}

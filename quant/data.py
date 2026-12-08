@@ -78,14 +78,43 @@ def _get_bars_av(ticker: str, period: str) -> pd.DataFrame:
 
 
 def get_stock_bars(ticker: str, period: str = "1y") -> pd.DataFrame:
-    """Return OHLCV DataFrame. Tries Alpha Vantage then yfinance."""
+    """Return OHLCV DataFrame. Checks Neon cache first, then Alpha Vantage, then yfinance."""
     ticker = ticker.upper().strip()
+    # Try DB cache
+    try:
+        from quant.cache import get_ohlcv, save_ohlcv
+        cached = get_ohlcv(ticker, period)
+        if cached:
+            df = pd.DataFrame(cached)
+            df["bar_date"] = pd.to_datetime(df["bar_date"])
+            df = df.set_index("bar_date").rename(columns={
+                "open": "Open", "high": "High", "low": "Low",
+                "close": "Close", "volume": "Volume"
+            })[["Open", "High", "Low", "Close", "Volume"]]
+            return df
+    except Exception:
+        pass
+    # Fetch from API and write to cache
     if _av_key:
         try:
-            return _get_bars_av(ticker, period)
+            df = _get_bars_av(ticker, period)
+            if not df.empty:
+                try:
+                    from quant.cache import save_ohlcv
+                    save_ohlcv(ticker, period, df)
+                except Exception:
+                    pass
+            return df
         except Exception:
             pass
-    return _get_bars_yf(ticker, period)
+    df = _get_bars_yf(ticker, period)
+    if not df.empty:
+        try:
+            from quant.cache import save_ohlcv
+            save_ohlcv(ticker, period, df)
+        except Exception:
+            pass
+    return df
 
 
 def get_latest_price(ticker: str) -> float:

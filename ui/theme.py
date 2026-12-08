@@ -228,4 +228,9 @@ body.theme-light .q-news-chip { background:rgba(31,79,179,0.07); border-color:rg
 .q-trend-info { display:flex; align-items:center; gap:0; flex:1; min-width:0; }
 .q-wl-add { background:var(--surface3); border:1px solid var(--border); color:var(--text-muted); border-radius:2px; padding:1px 5px; font-size:9px; cursor:pointer; white-space:nowrap; flex-shrink:0; margin-left:4px; }
 .q-wl-add:hover { border-color:var(--cyan); color:var(--cyan); }
+
+/* Ticker detail drawer */
+.q-drawer { position:fixed; top:0; right:0; width:320px; height:100vh; background:var(--surface); border-left:1px solid var(--border); z-index:1000; padding:16px; overflow-y:auto; box-shadow:-4px 0 24px rgba(0,0,0,0.5); transition:transform 0.2s ease; }
+.q-drawer-hidden { transform:translateX(100%); pointer-events:none; }
+.q-drawer-inner { display:flex; flex-direction:column; gap:4px; }
 """
