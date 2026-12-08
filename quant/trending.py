@@ -18,62 +18,51 @@ import feedparser
 
 from quant.social import fetch_stocktwits_trending
 
-# Non-ticker uppercase words that appear in financial news headlines
+# Strict patterns: $AAPL or (AAPL) — how news/social actually formats tickers
+_TICKER_STRICT_RE = re.compile(r'\$([A-Z]{1,5})\b|\(([A-Z]{1,5})\)')
+
+# Looser fallback: bare uppercase 2-5 char word (used only for trending scoring, not display)
+_TICKER_LOOSE_RE = re.compile(r'\b([A-Z]{2,5})\b')
+
 _STOP = {
-    # Articles / conjunctions / prepositions
-    "A", "AN", "THE", "AND", "OR", "BUT", "NOR", "SO", "YET", "FOR", "AT",
-    "BY", "IN", "OF", "ON", "TO", "UP", "AS", "BE", "IS", "IT", "IF", "NO",
-    "DO", "GO", "MY", "WE", "HE", "SH", "ME", "US", "HIM", "HER", "ITS",
-    "OUR", "OUT", "OFF", "INTO", "ONTO", "OVER", "THAN", "THAT", "THEM",
-    "THEY", "THIS", "UPON", "WITH", "FROM", "BOTH", "BEEN", "HAVE", "WILL",
-    "WERE", "DOES", "ALSO", "EVEN", "JUST", "ONLY", "SUCH", "SOME", "MUCH",
-    "MANY", "MORE", "MOST", "LESS", "VERY", "EACH", "WHAT", "WHEN", "THEN",
-    "THAN", "WHOM", "ONCE", "ELSE", "EVER", "NEXT", "LAST", "COME", "CAME",
-    "SAYS", "SAID", "SHOW", "TAKE", "GAVE", "GIVE", "CALL", "FALL", "RISE",
-    "ROSE", "FELL", "MAKE", "MADE", "KEEP", "GETS", "GETS", "PUTS", "PULL",
-    "PUSH", "MOVE", "STAY", "PLAY", "PLAN", "FIND", "SEEK", "LOOK", "WORK",
-    "HELP", "NEED", "WANT", "HEAR", "SEEN", "KNEW", "KNOW", "HELD", "HOLD",
-    "LEAD", "DEAL", "PART", "TURN", "EARN", "LOST", "LOSS", "GAIN", "GROW",
-    "GREW", "JOIN", "BEAT", "MISS", "POST", "FILE", "SIGN", "OPEN", "SHUT",
-    # Common financial/news words (not tickers)
+    "A", "AN", "THE", "AND", "OR", "BUT", "NOR", "SO", "YET", "FOR",
+    "AT", "BY", "IN", "OF", "ON", "TO", "UP", "AS", "BE", "IS", "IT",
+    "IF", "NO", "DO", "GO", "WE", "HE", "ME", "US", "OUT", "OFF",
     "AI", "US", "USA", "UK", "EU", "UN", "ECB", "FED", "IMF", "WTO",
-    "CEO", "CFO", "CTO", "COO", "EVP", "SVP", "VP",
-    "IPO", "ETF", "SPY", "USD", "EUR", "GBP", "YEN", "GDP", "CPI", "PPI",
-    "API", "EPS", "PE", "PEG", "EV", "EBITDA", "FCF", "ROI", "ROE",
-    "ALL", "NEW", "TOP", "BIG", "LOW", "HIGH", "BUY", "SELL", "OUT", "NOW",
-    "OLD", "WAY", "DAY", "END", "SET", "CUT", "HIT", "RUN", "WIN", "PAY",
-    "PAID", "MADE", "BACK", "DOWN", "YEAR", "WEEK", "MONTH", "DAYS", "HOUR",
-    "TIME", "RATE", "RATE", "DEBT", "CASH", "COST", "FEES", "FUND", "BOND",
-    "BANK", "LOAN", "RISK", "DEAL", "FIRM", "UNIT", "DATA", "NEWS", "INFO",
-    "HOME", "LIFE", "FOOD", "DRUG", "CARE", "TECH", "CHIP", "COAL", "GOLD",
-    "OIL", "GAS", "COAL", "IRON", "STEEL", "WOOD", "LAND", "FARM",
-    "COURT", "STATE", "TRADE", "SHARE", "STOCK", "BOARD", "GROUP", "WORLD",
-    "PRICE", "VALUE", "MONEY", "POWER", "PLANT", "PLANT", "PLANT", "TRUST",
-    "TOTAL", "COULD", "WOULD", "ABOUT", "AFTER", "THEIR", "THERE", "WHERE",
-    "THESE", "THOSE", "WHICH", "WHILE", "MIGHT", "OUGHT", "SHALL", "AMONG",
-    "UNDER", "ABOVE", "BELOW", "LEGAL", "COURT", "CLAIM", "ORDER", "RULES",
-    "BASIS", "SOLID", "MAJOR", "MINOR", "CHIEF", "BOARD", "STAFF", "STAFF",
-    "GLOBAL", "MARKET", "SHARES", "GROWTH", "REPORT", "RECORD", "SECTOR",
-    "LAUNCH", "PROFIT", "INCOME", "BUDGET", "POLICY", "AGENCY", "ENERGY",
-    "OUTPUT", "EXPORT", "IMPORT", "SUPPLY", "DEMAND", "CREDIT", "ASSETS",
-    "INVEST", "RETURN", "FISCAL", "ANNUAL", "FOURTH", "THIRD", "SECOND",
-    "FIRST", "MULTI", "INTER", "ULTRA", "MEGA", "MICRO", "MACRO",
-    "SURVEY", "RATING", "REVIEW", "TARGET", "SOURCE", "LATEST",
-    "UPDATE", "CHANGE", "IMPACT", "ACCESS", "SAFETY", "HEALTH", "TAXES",
-    "SALES", "COSTS", "FUNDS", "BONDS", "LOANS", "BILLS", "NOTES",
-    "RATES", "GAINS", "DEALS", "UNITS", "PLANS", "WORKS", "TEAMS",
-    "SAYS", "SHOWS", "LEADS", "BEATS", "POSTS", "FILES", "SIGNS",
-    "MOVES", "FALLS", "RISES", "DROPS", "LIFTS", "CUTS", "HIKES",
-    "WARNS", "VOWS", "AIMS", "EYES", "SEES", "HITS", "WINS", "PAYS",
-    "NEAR", "AMID", "AHEAD", "AFTER", "UNTIL",
+    "CEO", "CFO", "CTO", "COO", "EVP", "SVP", "VP", "DR", "MR", "MS",
+    "IPO", "ETF", "USD", "EUR", "GBP", "YEN", "GDP", "CPI", "PPI",
+    "API", "EPS", "PE", "EV", "ROI", "ROE", "FCF",
+    "ALL", "NEW", "TOP", "BIG", "LOW", "HIGH", "BUY", "SELL", "NOW",
+    "OLD", "WAY", "DAY", "END", "SET", "CUT", "HIT", "RUN", "WIN",
+    "PAY", "PAID", "BACK", "DOWN", "YEAR", "WEEK", "DAYS", "HOUR",
+    "TIME", "RATE", "DEBT", "CASH", "COST", "FUND", "BOND", "BANK",
+    "LOAN", "RISK", "FIRM", "UNIT", "DATA", "NEWS", "INFO", "HOME",
+    "FOOD", "DRUG", "CARE", "TECH", "CHIP", "GOLD", "OIL", "GAS",
+    "NEXT", "LAST", "SAYS", "SAID", "FALL", "RISE", "ROSE", "FELL",
+    "MAKE", "MADE", "KEEP", "EARN", "LOSS", "GAIN", "GROW", "BEAT",
+    "MISS", "POST", "FILE", "SIGN", "OPEN", "NEAR", "AMID",
+    "STATE", "TRADE", "SHARE", "STOCK", "BOARD", "GROUP", "WORLD",
+    "PRICE", "VALUE", "MONEY", "POWER", "TRUST", "COULD", "WOULD",
+    "ABOUT", "AFTER", "THEIR", "THERE", "WHERE", "THESE", "THOSE",
+    "WHICH", "WHILE", "MIGHT", "TOTAL", "UNDER", "ABOVE", "BELOW",
+    "MAJOR", "CHIEF", "STAFF", "GLOBAL", "MARKET", "SHARES", "GROWTH",
+    "REPORT", "RECORD", "PROFIT", "INCOME", "BUDGET", "POLICY", "ENERGY",
+    "SUPPLY", "DEMAND", "CREDIT", "ASSETS", "INVEST", "RETURN", "ANNUAL",
+    "SURVEY", "RATING", "REVIEW", "TARGET", "SOURCE", "LATEST", "UPDATE",
+    "CHANGE", "IMPACT", "ACCESS", "SAFETY", "HEALTH", "TAXES", "SALES",
+    "COSTS", "FUNDS", "BONDS", "LOANS", "RATES", "GAINS", "DEALS",
+    "WARNS", "AIMS", "EYES", "SEES", "HITS", "WINS", "PAYS", "AHEAD",
 }
 
-_TICKER_RE = re.compile(r"\b[A-Z]{2,5}\b")
 
-
-def _extract_tickers(text: str) -> List[str]:
-    found = _TICKER_RE.findall(text.upper())
-    return [t for t in found if t not in _STOP]
+def _extract_tickers(text: str, strict: bool = True) -> List[str]:
+    """Extract tickers. strict=True: only $TICKER or (TICKER) patterns."""
+    if strict:
+        matches = _TICKER_STRICT_RE.findall(text)
+        found = [m[0] or m[1] for m in matches]
+    else:
+        found = _TICKER_LOOSE_RE.findall(text.upper())
+    return [t for t in found if t not in _STOP and len(t) >= 2]
 
 
 def fetch_wsb_trending(limit: int = 20) -> List[Dict[str, Any]]:
@@ -135,11 +124,12 @@ def fetch_news_tickers(limit_headlines: int = 40) -> List[Dict[str, Any]]:
                 title = entry.get("title") or ""
                 summary = entry.get("summary") or entry.get("description") or ""
                 text = f"{title} {summary}"
-                for t in _extract_tickers(text):
-                    if len(t) <= 5:
-                        counter[t] += 1
-                        if t not in samples:
-                            samples[t] = title[:120]
+                # strict first, fall back to loose for trending scoring
+                tickers_found = _extract_tickers(text, strict=True) or _extract_tickers(text, strict=False)
+                for t in tickers_found:
+                    counter[t] += 1
+                    if t not in samples:
+                        samples[t] = title[:120]
         except Exception:
             continue
 
@@ -181,7 +171,7 @@ def fetch_finnhub_news_tickers(api_key: Optional[str] = None, limit: int = 30) -
                 t = t.strip().upper()
                 if t and len(t) <= 5 and t not in _STOP:
                     counter[t] += 2
-            for t in _extract_tickers(text):
+            for t in _extract_tickers(text, strict=True):
                 counter[t] += 1
         for ticker, count in counter.most_common(limit):
             out.append({
@@ -218,8 +208,8 @@ def fetch_news_headlines(limit: int = 25) -> List[Dict[str, Any]]:
                 seen.add(title)
                 link = entry.get("link", "")
                 summary = entry.get("summary") or entry.get("description") or ""
-                # Only keep tickers mentioned in the title itself (more reliable)
-                tickers = list(dict.fromkeys(_extract_tickers(title)))[:4]
+                # Strict mode: only $TICKER or (TICKER) format in title
+                tickers = list(dict.fromkeys(_extract_tickers(title, strict=True)))[:4]
                 articles.append({
                     "title": title,
                     "link": link,
