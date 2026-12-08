@@ -5,8 +5,10 @@ Collapsible sidebar sections + live activity feed. Real equity only.
 """
 from __future__ import annotations
 
+import time
 from datetime import datetime
 from typing import Any, Dict, List
+from zoneinfo import ZoneInfo
 
 import dash
 from dash import dcc, html, Input, Output, State, MATCH, no_update, callback_context, clientside_callback
@@ -47,10 +49,30 @@ app.index_string = f"""
 
 _AGENT_LOGS: List[Dict[str, str]] = []
 _THEME = "dark"
+_ET = ZoneInfo("America/New_York")
+_mkt_cache: Dict[str, Any] = {}  # {open: bool, ts: float}
 
 
 def _now() -> str:
-    return datetime.now().strftime("%H:%M:%S")
+    return datetime.now(_ET).strftime("%H:%M:%S")
+
+
+def _market_open() -> bool:
+    """Check NYSE market status via exchange_calendars; cache result for 60 s."""
+    if time.time() - _mkt_cache.get("ts", 0) < 60:
+        return _mkt_cache["open"]
+    try:
+        import exchange_calendars as xcals
+        import pandas as pd
+        cal = xcals.get_calendar("XNYS")
+        is_open = bool(cal.is_open_on_minute(pd.Timestamp.now(tz="America/New_York")))
+    except Exception:
+        # Fallback: basic NYSE schedule (Mon–Fri 9:30–16:00 ET)
+        et = datetime.now(_ET)
+        wd, mins = et.weekday(), et.hour * 60 + et.minute
+        is_open = wd < 5 and 570 <= mins <= 960
+    _mkt_cache.update({"open": is_open, "ts": time.time()})
+    return is_open
 
 
 def _push_log(msg: str, side: str = "") -> None:
@@ -401,10 +423,8 @@ def toggle_theme(n, current):
     Input("tick", "n_intervals"),
 )
 def update_clock(_):
-    now = datetime.now()
-    label = now.strftime("%H:%M:%S")
-    wd, mins = now.weekday(), now.hour * 60 + now.minute
-    if wd < 5 and 570 <= mins <= 960:
+    label = datetime.now(_ET).strftime("%H:%M:%S ET")
+    if _market_open():
         return label, "Market open", "q-status-dot open"
     return label, "Market closed", "q-status-dot closed"
 
