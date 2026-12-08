@@ -49,7 +49,7 @@ _alpaca_data_creds: dict = {}
 # Populated by connect_av callback when user enters a valid Alpha Vantage key
 _av_key: str = ""
 
-_PERIOD_DAYS = {"1mo":30,"3mo":90,"6mo":180,"1y":365,"2y":730,"5y":1825}
+_PERIOD_DAYS = {"1d":1,"1wk":7,"1mo":30,"3mo":90,"6mo":180,"1y":365,"2y":730,"5y":1825}
 
 
 def _get_bars_alphavantage(ticker: str, period: str) -> "pd.DataFrame":
@@ -121,6 +121,15 @@ def get_stock_bars(ticker: str, period: str = "1y") -> "pd.DataFrame":
             return _get_bars_alphavantage(ticker, period)
         except Exception:
             pass  # fall through to yfinance
+    # Short periods need explicit date range + daily interval (yfinance returns
+    # intraday data when period is "1d" or "5d" without an interval override).
+    if period in ("1d", "1wk"):
+        import datetime as _dt
+        lookback = _PERIOD_DAYS[period] + 5  # +5 covers weekends / holidays
+        start = (_dt.date.today() - _dt.timedelta(days=lookback)).isoformat()
+        end   = _dt.date.today().isoformat()
+        return _fix_yf(yf.download(ticker, start=start, end=end,
+                                   interval="1d", progress=False))
     return _fix_yf(yf.download(ticker, period=period, progress=False))
 
 
@@ -457,11 +466,14 @@ def check_algo_signal(r):
 def analyze_ticker(ticker, period="1y"):
     try:
         data = _dl(ticker, period)
-        if len(data) < 50:
+        if len(data) < 2:
             return {"ticker": ticker, "error": "Insufficient data"}
         ema_pos, ema_val               = ema_status(data)
         h                              = hurst_exponent(data['Close'])
-        vol_reg, cur_vol, vol_thr      = volatility_regime(data)
+        try:
+            vol_reg, cur_vol, vol_thr  = volatility_regime(data)
+        except Exception:
+            vol_reg, cur_vol, vol_thr  = "N/A", 0.0, 0.0
         bb_reg, avg_ret, regime_series = hmm_regime(data)
         price = float(np.squeeze(data['Close'].iloc[-1]))
         result = {
@@ -1674,7 +1686,8 @@ app.layout = html.Div([
                 html.Span("Period", className="qs-label"),
                 dcc.Dropdown(id="period-select",
                     options=[{"label":l,"value":v} for l,v in
-                             [("1 Month","1mo"),("3 Months","3mo"),("6 Months","6mo"),
+                             [("1 Day","1d"),("1 Week","1wk"),
+                              ("1 Month","1mo"),("3 Months","3mo"),("6 Months","6mo"),
                               ("1 Year","1y"),("2 Years","2y"),("5 Years","5y")]],
                     value="1y", clearable=False,
                     style={"fontFamily":"var(--mono)","fontSize":12}),
