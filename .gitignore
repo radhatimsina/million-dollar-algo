@@ -9,3 +9,5 @@ dist/
 *.log
 venv/
 .venv/
+*.egg-info/
+.pytest_cache/
