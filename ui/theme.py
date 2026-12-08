@@ -1,8 +1,8 @@
 """
 Quant terminal theme — dark (default) + light modes via CSS variables.
+Includes collapsible sidebar sections and live activity feed styles.
 """
 
-# Used by Plotly charts (Python side). Updated at runtime when theme toggles.
 COLORS = {
     "bg": "#0a0e14",
     "surface": "#111820",
@@ -57,7 +57,6 @@ COLORS_LIGHT = {
 
 
 def apply_theme(mode: str) -> dict:
-    """Mutate module COLORS for Plotly; return the palette used."""
     palette = COLORS_LIGHT if mode == "light" else COLORS_DARK
     COLORS.clear()
     COLORS.update(palette)
@@ -67,28 +66,13 @@ def apply_theme(mode: str) -> dict:
 CYBER_CSS = """
 @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;600;700&family=Inter:wght@300;400;500;600;700&display=swap');
 
-/* Dark (default) */
 :root, body.theme-dark {
-  --bg: #0a0e14;
-  --surface: #111820;
-  --surface2: #161e28;
-  --surface3: #1c2633;
-  --border: #243041;
-  --border-bright: #2f3f55;
-  --text: #e6edf5;
-  --text-dim: #8b9bb4;
-  --text-muted: #5c6b82;
-  --green: #00e676;
-  --green-dim: #00c853;
-  --green-soft: rgba(0, 230, 118, 0.15);
-  --red: #ff1744;
-  --red-dim: #d50000;
-  --red-soft: rgba(255, 23, 68, 0.15);
-  --yellow: #ffea00;
-  --cyan: #00e5ff;
-  --purple: #d500f9;
-  --orange: #ff9100;
-  --blue: #2979ff;
+  --bg: #0a0e14; --surface: #111820; --surface2: #161e28; --surface3: #1c2633;
+  --border: #243041; --border-bright: #2f3f55;
+  --text: #e6edf5; --text-dim: #8b9bb4; --text-muted: #5c6b82;
+  --green: #00e676; --green-dim: #00c853; --green-soft: rgba(0, 230, 118, 0.15);
+  --red: #ff1744; --red-dim: #d50000; --red-soft: rgba(255, 23, 68, 0.15);
+  --yellow: #ffea00; --cyan: #00e5ff; --purple: #d500f9; --orange: #ff9100; --blue: #2979ff;
   --mono: "JetBrains Mono", ui-monospace, monospace;
   --sans: "Inter", -apple-system, system-ui, sans-serif;
   --shadow: 0 0 12px rgba(0,230,118,0.35);
@@ -97,32 +81,15 @@ CYBER_CSS = """
   --btn-primary-color: var(--cyan);
 }
 
-/* Light */
 body.theme-light {
-  --bg: #F7F8FA;
-  --surface: #FFFFFF;
-  --surface2: #FBFBFD;
-  --surface3: #F0F2F5;
-  --border: #E6E8EC;
-  --border-bright: #D4D8DF;
-  --text: #0E1116;
-  --text-dim: #2A3038;
-  --text-muted: #5A6473;
-  --green: #1F7A4D;
-  --green-dim: #16633d;
-  --green-soft: rgba(31, 122, 77, 0.12);
-  --red: #B33A3A;
-  --red-dim: #8f2e2e;
-  --red-soft: rgba(179, 58, 58, 0.12);
-  --yellow: #B5851F;
-  --cyan: #1F4FB3;
-  --purple: #7B2CBF;
-  --orange: #C45C12;
-  --blue: #1F4FB3;
+  --bg: #F7F8FA; --surface: #FFFFFF; --surface2: #FBFBFD; --surface3: #F0F2F5;
+  --border: #E6E8EC; --border-bright: #D4D8DF;
+  --text: #0E1116; --text-dim: #2A3038; --text-muted: #5A6473;
+  --green: #1F7A4D; --green-dim: #16633d; --green-soft: rgba(31, 122, 77, 0.12);
+  --red: #B33A3A; --red-dim: #8f2e2e; --red-soft: rgba(179, 58, 58, 0.12);
+  --yellow: #B5851F; --cyan: #1F4FB3; --purple: #7B2CBF; --orange: #C45C12; --blue: #1F4FB3;
   --shadow: none;
-  --btn-primary-bg: #0E1116;
-  --btn-primary-border: #0E1116;
-  --btn-primary-color: #FFFFFF;
+  --btn-primary-bg: #0E1116; --btn-primary-border: #0E1116; --btn-primary-color: #FFFFFF;
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -144,8 +111,6 @@ input, select, textarea { font-family: inherit; }
 .q-status-dot { width: 6px; height: 6px; border-radius: 50%; }
 .q-status-dot.open { background: var(--green); box-shadow: 0 0 6px var(--green); }
 .q-status-dot.closed { background: var(--red); }
-.q-status-dot.wait { background: var(--yellow); }
-
 .q-theme-btn { background: var(--surface3); border: 1px solid var(--border); color: var(--text-dim); border-radius: 4px; padding: 4px 10px; font-size: 10px; font-weight: 600; letter-spacing: 0.04em; }
 .q-theme-btn:hover { border-color: var(--cyan); color: var(--cyan); }
 
@@ -153,6 +118,19 @@ input, select, textarea { font-family: inherit; }
 .q-panel { background: var(--surface); overflow: auto; display: flex; flex-direction: column; }
 .q-panel-header { padding: 8px 12px; font-size: 10px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-muted); border-bottom: 1px solid var(--border); background: var(--surface2); flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; }
 .q-panel-body { padding: 10px; flex: 1; overflow: auto; }
+
+/* Collapsible sidebar blocks */
+.q-coll { border-bottom: 1px solid var(--border); }
+.q-coll-head {
+  width: 100%; display: flex; align-items: center; justify-content: space-between;
+  padding: 8px 12px; background: var(--surface2); border: none; color: var(--text-muted);
+  font-size: 10px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; text-align: left;
+}
+.q-coll-head:hover { color: var(--cyan); background: var(--surface3); }
+.q-coll-head .chev { font-family: var(--mono); font-size: 10px; color: var(--text-muted); transition: transform 0.15s; }
+.q-coll.collapsed .chev { transform: rotate(-90deg); }
+.q-coll-body { padding: 10px 12px; display: block; }
+.q-coll.collapsed .q-coll-body { display: none; }
 
 .q-wallet { font-family: var(--mono); }
 .q-wallet-label { font-size: 10px; color: var(--text-muted); letter-spacing: 0.06em; }
@@ -191,6 +169,24 @@ body.theme-light .q-badge.neut { background: rgba(181,133,31,0.12); border-color
 .q-tape-row .side.buy { color: var(--green); }
 .q-tape-row .side.sell { color: var(--red); }
 
+/* Live activity feed */
+.q-activity {
+  font-family: var(--mono); font-size: 11px; max-height: 120px; overflow-y: auto;
+  background: var(--surface2); border: 1px solid var(--border); border-radius: 4px; padding: 6px 8px;
+}
+.q-activity-row { padding: 2px 0; color: var(--text-dim); border-bottom: 1px solid var(--border); }
+.q-activity-row .tag { color: var(--cyan); margin-right: 6px; }
+.q-activity-row.work .tag { color: var(--yellow); }
+.q-activity-row.done .tag { color: var(--green); }
+.q-activity-row.err .tag { color: var(--red); }
+.q-activity-banner {
+  font-family: var(--mono); font-size: 11px; padding: 6px 12px;
+  background: var(--surface2); border-bottom: 1px solid var(--border);
+  color: var(--text-dim); display: flex; gap: 12px; align-items: center; flex-wrap: wrap;
+}
+.q-activity-banner .live { color: var(--cyan); font-weight: 600; }
+.q-activity-banner .sym { color: var(--text); font-weight: 600; }
+
 .q-input, .q-select { background: var(--surface3); border: 1px solid var(--border); color: var(--text); border-radius: 4px; padding: 6px 10px; font-size: 12px; width: 100%; outline: none; }
 .q-input:focus, .q-select:focus { border-color: var(--cyan); box-shadow: 0 0 0 1px color-mix(in srgb, var(--cyan) 25%, transparent); }
 .q-btn { background: var(--surface3); border: 1px solid var(--border-bright); color: var(--text); border-radius: 4px; padding: 7px 14px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; transition: all 0.15s; }
@@ -200,8 +196,6 @@ body.theme-light .q-badge.neut { background: rgba(181,133,31,0.12); border-color
 .q-btn.danger { background: var(--red-soft); border-color: var(--red); color: var(--red); }
 
 .q-section { font-size: 10px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-muted); margin: 12px 0 6px; }
-.q-row { display: flex; gap: 6px; align-items: center; margin-bottom: 4px; }
-.q-row .q-input { flex: 1; }
 .q-hint { font-size: 10px; color: var(--text-muted); margin-bottom: 6px; }
 
 .q-center { display: flex; flex-direction: column; overflow: hidden; }
@@ -209,7 +203,6 @@ body.theme-light .q-badge.neut { background: rgba(181,133,31,0.12); border-color
 
 .q-footer { height: 28px; background: var(--surface); border-top: 1px solid var(--border); display: flex; align-items: center; padding: 0 12px; font-family: var(--mono); font-size: 10px; color: var(--text-muted); flex-shrink: 0; gap: 16px; }
 
-/* Select / dropdown dark-friendly */
 .Select-control, .Select-menu-outer { background: var(--surface3) !important; border-color: var(--border) !important; color: var(--text) !important; }
 .Select-value-label, .Select-placeholder { color: var(--text) !important; }
 """
