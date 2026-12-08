@@ -5,7 +5,9 @@ Collapsible sidebar sections + live activity feed. Real equity only.
 """
 from __future__ import annotations
 
+import threading
 import time
+from dataclasses import asdict
 from datetime import datetime
 from typing import Any, Dict, List
 from zoneinfo import ZoneInfo
@@ -73,6 +75,58 @@ def _market_open() -> bool:
         is_open = wd < 5 and 570 <= mins <= 960
     _mkt_cache.update({"open": is_open, "ts": time.time()})
     return is_open
+
+
+# ── Background scan state (thread-safe) ────────────────────────────────────────
+_scan_lock = threading.Lock()
+_scan_state: Dict[str, Any] = {
+    "running": False, "done": False,
+    "entries": [], "results": [], "banner": "",
+}
+
+
+def _bg_scan(tickers: list, period: str) -> None:
+    """Run ticker analysis in a background thread; update _scan_state live."""
+    global _scan_state
+    n = len(tickers)
+    with _scan_lock:
+        _scan_state = {"running": True, "done": False, "entries": [], "results": [],
+                       "banner": f"● SCANNING 0 / {n} tickers..."}
+    for i, t in enumerate(tickers[:15], 1):
+        r = analyze_ticker(t, period)
+        with _scan_lock:
+            if "error" not in r:
+                sig = r.get("algo_signal", "NEUT")
+                cls = "done" if sig == "BUY" else "err" if sig == "SELL" else "work"
+                _push_log(f"SCAN {t} → {sig} score={r.get('score')} RSI={r.get('rsi')}",
+                          sig.lower() if sig in ("BUY", "SELL") else "")
+                _scan_state["entries"].append({
+                    "tag": sig, "cls": cls,
+                    "text": f"[{i}/{n}] {t} → score {r.get('score')}  RSI {r.get('rsi')}",
+                    "time": _now(),
+                })
+            else:
+                _push_log(f"SCAN {t} failed: {r.get('error')}", "sell")
+                _scan_state["entries"].append({
+                    "tag": "ERR", "cls": "err",
+                    "text": f"[{i}/{n}] {t} → {r.get('error')}",
+                    "time": _now(),
+                })
+            _scan_state["results"].append(r)
+            _scan_state["banner"] = f"● SCANNING {i} / {n} tickers..."
+    buy_c = sum(1 for r in _scan_state["results"] if r.get("algo_signal") == "BUY")
+    sell_c = sum(1 for r in _scan_state["results"] if r.get("algo_signal") == "SELL")
+    with _scan_lock:
+        _scan_state["banner"] = (
+            f"SCAN COMPLETE · {len(_scan_state['results'])} tickers · {buy_c} BUY · {sell_c} SELL"
+        )
+        _scan_state["running"] = False
+        _scan_state["done"] = True
+
+
+def _journal_to_json() -> list:
+    """Serialize Python risk journal to a plain list of dicts for localStorage."""
+    return [asdict(e) for e in risk.get_state().journal]
 
 
 def _push_log(msg: str, side: str = "") -> None:
@@ -360,13 +414,17 @@ app.layout = html.Div([
     # Intervals
     dcc.Interval(id="tick", interval=3000, n_intervals=0),
     dcc.Interval(id="auto-tick", interval=15 * 60 * 1000, n_intervals=0),
-    # Stores
+    dcc.Interval(id="init-tick", interval=200, max_intervals=1, n_intervals=0),
+    # Stores — memory
     dcc.Store(id="scan-store"),
     dcc.Store(id="selected-ticker"),
     dcc.Store(id="broker-store"),
     dcc.Store(id="trending-store"),
     dcc.Store(id="theme-store", data="dark"),
     dcc.Store(id="activity-store", data={"banner": "", "entries": []}),
+    # Stores — persisted in browser localStorage
+    dcc.Store(id="settings-store", storage_type="local"),
+    dcc.Store(id="journal-store", storage_type="local", data=[]),
 ], className="q-shell", id="shell")
 
 
@@ -530,43 +588,16 @@ def run_scan_or_trending(scan_n, trend_n, tickers_raw, period, trending_data):
             return no_update, "No trending data", _tape_children(), no_update, no_update
         tickers = [t["ticker"] for t in trending_data[:12]]
         tickers_str = ", ".join(tickers)
-        _push_log(f"Scanning {len(tickers)} trending tickers", "")
     else:
         if not tickers_raw:
             return no_update, "No tickers", no_update, no_update, no_update
         tickers = [t.strip().upper() for t in tickers_raw.replace(",", " ").split() if t.strip()]
         tickers_str = tickers_raw
 
-    results = []
-    activity_entries = []
-    for i, t in enumerate(tickers[:15], 1):
-        r = analyze_ticker(t, period or "1y")
-        results.append(r)
-        if "error" not in r:
-            sig = r.get("algo_signal", "NEUT")
-            cls = "done" if sig == "BUY" else "err" if sig == "SELL" else "work"
-            tag = sig
-            _push_log(f"SCAN {t} → {sig} score={r.get('score')} RSI={r.get('rsi')}",
-                      sig.lower() if sig in ("BUY", "SELL") else "")
-            activity_entries.append({
-                "tag": tag, "cls": cls,
-                "text": f"[{i}/{len(tickers[:15])}] {t} → score {r.get('score')} RSI {r.get('rsi')}",
-                "time": _now(),
-            })
-        else:
-            _push_log(f"SCAN {t} failed: {r.get('error')}", "sell")
-            activity_entries.append({
-                "tag": "ERR", "cls": "err",
-                "text": f"[{i}/{len(tickers[:15])}] {t} → {r.get('error')}",
-                "time": _now(),
-            })
-
-    buy_count = sum(1 for r in results if r.get("algo_signal") == "BUY")
-    sell_count = sum(1 for r in results if r.get("algo_signal") == "SELL")
-    banner = f"SCAN COMPLETE · {len(results)} tickers · {buy_count} BUY · {sell_count} SELL"
-
-    activity_data = {"banner": banner, "entries": activity_entries}
-    return results, f"Scanned {len(results)} symbols", _tape_children(), tickers_str, activity_data
+    # Start background scan; poll_scan_progress picks up results via tick
+    threading.Thread(target=_bg_scan, args=(tickers, period or "1y"), daemon=True).start()
+    init_activity = {"banner": f"● SCANNING 0 / {len(tickers)} tickers...", "entries": []}
+    return no_update, f"Scanning {len(tickers)} tickers...", _tape_children(), tickers_str, init_activity
 
 
 # ── Render activity banner + feed ──────────────────────────────────────────────
@@ -598,6 +629,30 @@ def render_activity(data):
         for e in data.get("entries", [])[:20]
     ]
     return banner_children, feed
+
+
+@app.callback(
+    Output("scan-store", "data", allow_duplicate=True),
+    Output("activity-store", "data", allow_duplicate=True),
+    Output("footer-status", "children", allow_duplicate=True),
+    Input("tick", "n_intervals"),
+    prevent_initial_call=True,
+)
+def poll_scan_progress(_):
+    """Drain _scan_state into the UI every tick during and after a background scan."""
+    with _scan_lock:
+        running = _scan_state.get("running", False)
+        done = _scan_state.get("done", False)
+        if not running and not done:
+            return no_update, no_update, no_update
+        entries = list(_scan_state.get("entries", []))
+        banner = _scan_state.get("banner", "")
+        activity = {"banner": banner, "entries": entries}
+        if done:
+            results = list(_scan_state.get("results", []))
+            _scan_state["done"] = False   # consume so we don't re-push
+            return results, activity, f"Scanned {len(results)} symbols"
+    return no_update, activity, f"Scanning… {len(entries)} done"
 
 
 @app.callback(
@@ -718,6 +773,7 @@ def render_results(store, theme):
     Output("order-result", "children"),
     Output("trade-tape", "children", allow_duplicate=True),
     Output("positions-panel", "children", allow_duplicate=True),
+    Output("journal-store", "data", allow_duplicate=True),
     Input("btn-buy", "n_clicks"),
     Input("btn-sell", "n_clicks"),
     State("order-symbol", "value"),
@@ -727,7 +783,7 @@ def render_results(store, theme):
 def place_order(buy_n, sell_n, symbol, qty):
     ctx = callback_context
     if not ctx.triggered or not symbol:
-        return no_update, no_update, no_update
+        return no_update, no_update, no_update, no_update
     side = "buy" if "btn-buy" in ctx.triggered[0]["prop_id"] else "sell"
     try:
         qty = float(qty or 1)
@@ -744,7 +800,7 @@ def place_order(buy_n, sell_n, symbol, qty):
     else:
         _push_log(f"ORDER FAIL {side.upper()} {symbol}: {res.get('error')}", "sell")
         msg = f"✗ {res.get('error')}"
-    return msg, _tape_children(), positions_ui()
+    return msg, _tape_children(), positions_ui(), _journal_to_json()
 
 
 @app.callback(
@@ -790,6 +846,7 @@ def toggle_auto(n, risk_pct, min_score, max_pos, _tick):
 @app.callback(
     Output("trade-tape", "children", allow_duplicate=True),
     Output("footer-status", "children", allow_duplicate=True),
+    Output("journal-store", "data", allow_duplicate=True),
     Input("auto-tick", "n_intervals"),
     State("period-select", "value"),
     prevent_initial_call=True,
@@ -797,7 +854,7 @@ def toggle_auto(n, risk_pct, min_score, max_pos, _tick):
 def auto_scan_and_trade(_, period):
     st = risk.get_state()
     if not st.auto_trade_enabled:
-        return no_update, no_update
+        return no_update, no_update, no_update
     logs = run_auto_cycle(period or "1y")
     for L in logs:
         if L.get("action") == "filled":
@@ -807,7 +864,7 @@ def auto_scan_and_trade(_, period):
             )
         else:
             _push_log(f"AUTO {L.get('symbol', '')} {L.get('reason', L.get('action'))}", "sell")
-    return _tape_children(), f"Auto cycle · {len(logs)} decisions"
+    return _tape_children(), f"Auto cycle · {len(logs)} decisions", _journal_to_json()
 
 
 @app.callback(
@@ -820,6 +877,62 @@ def clear_logs(_):
     _AGENT_LOGS = []
     _push_log("Logs cleared")
     return _tape_children()
+
+
+# ── Persist settings to localStorage ───────────────────────────────────────────
+@app.callback(
+    Output("settings-store", "data"),
+    Input("risk-pct", "value"),
+    Input("min-score", "value"),
+    Input("max-pos", "value"),
+    prevent_initial_call=True,
+)
+def save_settings(risk_pct, min_score, max_pos):
+    return {
+        "risk_pct": risk_pct if risk_pct is not None else 1.0,
+        "min_score": min_score if min_score is not None else 68,
+        "max_pos": max_pos if max_pos is not None else 5,
+    }
+
+
+@app.callback(
+    Output("risk-pct", "value"),
+    Output("min-score", "value"),
+    Output("max-pos", "value"),
+    Input("init-tick", "n_intervals"),
+    State("settings-store", "data"),
+    prevent_initial_call=False,
+)
+def restore_settings(_, data):
+    if not data:
+        return no_update, no_update, no_update
+    return (
+        data.get("risk_pct", no_update),
+        data.get("min_score", no_update),
+        data.get("max_pos", no_update),
+    )
+
+
+# ── Persist journal to localStorage ────────────────────────────────────────────
+@app.callback(
+    Output("perf-panel", "children", allow_duplicate=True),
+    Input("init-tick", "n_intervals"),
+    State("journal-store", "data"),
+    prevent_initial_call=False,
+)
+def restore_journal(_, journal_data):
+    """On page load restore journal from localStorage into Python risk state."""
+    if journal_data:
+        from quant.risk_engine import JournalEntry
+        try:
+            valid_keys = set(JournalEntry.__dataclass_fields__.keys())
+            risk.get_state().journal = [
+                JournalEntry(**{k: v for k, v in row.items() if k in valid_keys})
+                for row in journal_data
+            ]
+        except Exception:
+            pass
+    return perf_text()
 
 
 if __name__ == "__main__":
