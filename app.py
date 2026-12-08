@@ -1,16 +1,15 @@
 """
 Million Dollar Algo — High-density quant terminal
 Dark/light themes, Alpaca paper/live, trending, risk, auto-trade.
-Collapsible sidebar sections + live activity feed.
+Collapsible sidebar sections + live activity feed. Real equity only.
 """
 from __future__ import annotations
 
-import random
 from datetime import datetime
 from typing import Any, Dict, List
 
 import dash
-from dash import dcc, html, Input, Output, State, no_update, callback_context, clientside_callback
+from dash import dcc, html, Input, Output, State, MATCH, no_update, callback_context, clientside_callback
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
@@ -46,8 +45,7 @@ app.index_string = f"""
 </html>
 """
 
-_SIM_WALLET = 88420.0
-_SIM_LOGS: List[Dict[str, str]] = []
+_AGENT_LOGS: List[Dict[str, str]] = []
 _THEME = "dark"
 
 
@@ -56,9 +54,9 @@ def _now() -> str:
 
 
 def _push_log(msg: str, side: str = "") -> None:
-    global _SIM_LOGS
-    _SIM_LOGS.insert(0, {"time": _now(), "msg": msg, "side": side})
-    _SIM_LOGS = _SIM_LOGS[:50]
+    global _AGENT_LOGS
+    _AGENT_LOGS.insert(0, {"time": _now(), "msg": msg, "side": side})
+    _AGENT_LOGS = _AGENT_LOGS[:50]
 
 
 def _tape_children():
@@ -68,20 +66,22 @@ def _tape_children():
             html.Span(row["msg"], className="msg"),
             html.Span((row["side"] or "").upper(), className=f"side {row['side']}"),
         ], className="q-tape-row")
-        for row in _SIM_LOGS[:30]
+        for row in _AGENT_LOGS[:30]
     ]
 
 
-def _coll(title: str, body, collapsed: bool = False):
-    """Wrap a sidebar section in a collapsible container using theme.py CSS."""
+def _coll(title: str, body, section_id: str, collapsed: bool = False):
+    """Collapsible sidebar block — MATCH pattern keeps state across Dash re-renders."""
     cls = "q-coll collapsed" if collapsed else "q-coll"
     return html.Div([
         html.Button(
             [title, html.Span("▾", className="chev")],
+            id={"type": "coll-btn", "index": section_id},
             className="q-coll-head",
+            n_clicks=0,
         ),
         html.Div(body, className="q-coll-body"),
-    ], className=cls)
+    ], className=cls, id={"type": "coll-wrap", "index": section_id})
 
 
 def build_price_chart(result: Dict[str, Any]) -> go.Figure:
@@ -186,8 +186,8 @@ def left_panel():
         # Always-visible wallet display
         html.Div([
             html.Div("EQUITY", className="q-wallet-label"),
-            html.Div(id="wallet-value", children="$88,420.00", className="q-wallet-value"),
-            html.Div(id="wallet-delta", children="+$0.00", className="q-wallet-delta"),
+            html.Div(id="wallet-value", children="—", className="q-wallet-value"),
+            html.Div(id="wallet-delta", children="Connect broker", className="q-wallet-delta"),
         ], className="q-wallet", style={"padding": "10px 12px", "borderBottom": "1px solid var(--border)"}),
 
         _coll("ALPACA CONNECT", [
@@ -205,7 +205,7 @@ def left_panel():
             html.Button("CONNECT", id="btn-connect", className="q-btn primary",
                         style={"width": "100%", "marginBottom": "8px"}),
             html.Div(id="connect-status", className="q-hint"),
-        ]),
+        ], section_id="alpaca"),
 
         _coll("TRENDING", [
             html.Button("REFRESH TRENDING", id="btn-trending", className="q-btn",
@@ -213,7 +213,7 @@ def left_panel():
             html.Button("SCAN TRENDING", id="btn-scan-trending", className="q-btn primary",
                         style={"width": "100%", "marginBottom": "6px"}),
             html.Div(id="trending-list", style={"maxHeight": "140px", "overflowY": "auto"}),
-        ]),
+        ], section_id="trending"),
 
         _coll("SCANNER", [
             dcc.Input(id="ticker-input", className="q-input",
@@ -228,15 +228,15 @@ def left_panel():
             ),
             html.Button("RUN SCAN", id="run-scan", className="q-btn primary",
                         style={"width": "100%"}),
-        ]),
+        ], section_id="scanner"),
 
         _coll("LIVE METRICS", [
             html.Div(id="metrics-grid", className="q-metrics"),
-        ]),
+        ], section_id="metrics"),
 
         _coll("SCORE LADDER", [
             html.Div(id="score-ladder", className="q-ladder"),
-        ]),
+        ], section_id="ladder"),
     ], className="q-panel")
 
 
@@ -266,7 +266,7 @@ def right_panel():
     return html.Div([
         _coll("LIVE ACTIVITY", [
             html.Div(id="activity-feed", className="q-activity"),
-        ]),
+        ], section_id="activity"),
 
         _coll("ORDER ENTRY", [
             dcc.Input(id="order-symbol", className="q-input", placeholder="Symbol",
@@ -279,11 +279,11 @@ def right_panel():
                 html.Button("SELL", id="btn-sell", className="q-btn danger", style={"flex": 1}),
             ], style={"display": "flex", "marginBottom": "6px"}),
             html.Div(id="order-result", className="q-hint"),
-        ]),
+        ], section_id="orders"),
 
         _coll("POSITIONS", [
             html.Div(id="positions-panel"),
-        ]),
+        ], section_id="positions"),
 
         _coll("AUTO-TRADE / RISK", [
             html.Button("AUTO OFF", id="btn-auto-toggle", className="q-btn danger",
@@ -302,22 +302,22 @@ def right_panel():
             html.Div("PAPER PERFORMANCE", className="q-section"),
             html.Div(id="perf-panel", style={"fontFamily": "var(--mono)", "fontSize": "11px",
                                               "color": "var(--text-dim)"}),
-        ]),
+        ], section_id="auto"),
 
         _coll("AGENT / TRADE TAPE", [
             html.Div(id="trade-tape", className="q-tape"),
-        ]),
+        ], section_id="tape"),
 
         _coll("RISK / SL-TP", [
             html.Div(id="risk-panel"),
-        ], collapsed=True),
+        ], section_id="risk", collapsed=True),
 
         _coll("ACTIONS", [
             html.Button("REFRESH ACCOUNT", id="btn-refresh-acct", className="q-btn",
                         style={"width": "100%", "marginBottom": "4px"}),
             html.Button("CLEAR LOGS", id="clear-logs", className="q-btn danger",
                         style={"width": "100%"}),
-        ], collapsed=True),
+        ], section_id="actions", collapsed=True),
     ], className="q-panel")
 
 
@@ -345,27 +345,23 @@ app.layout = html.Div([
     dcc.Store(id="trending-store"),
     dcc.Store(id="theme-store", data="dark"),
     dcc.Store(id="activity-store", data={"banner": "", "entries": []}),
-    # Hidden init target for collapsible JS
-    html.Div(id="coll-init", style={"display": "none"}),
 ], className="q-shell", id="shell")
 
 
-# ── Collapsible toggle via event delegation (fires once on page load) ──────────
+# ── Collapsible toggle — MATCH keeps state across Dash re-renders ──────────────
 clientside_callback(
     """
-    function(id) {
-        if (!window._collReady) {
-            document.addEventListener('click', function(e) {
-                var h = e.target.closest('.q-coll-head');
-                if (h) h.closest('.q-coll').classList.toggle('collapsed');
-            });
-            window._collReady = true;
-        }
-        return '';
+    function(n, cls) {
+        if (!n || !cls) return window.dash_clientside.no_update;
+        return cls.includes('collapsed')
+            ? cls.replace(/\\bcollapsed\\b/g, '').trim()
+            : cls + ' collapsed';
     }
     """,
-    Output("coll-init", "children"),
-    Input("shell", "id"),
+    Output({"type": "coll-wrap", "index": MATCH}, "className"),
+    Input({"type": "coll-btn", "index": MATCH}, "n_clicks"),
+    State({"type": "coll-wrap", "index": MATCH}, "className"),
+    prevent_initial_call=True,
 )
 
 # ── Theme ──────────────────────────────────────────────────────────────────────
@@ -421,7 +417,6 @@ def update_clock(_):
     Input("broker-store", "data"),
 )
 def tick_wallet(n, broker_data):
-    global _SIM_WALLET
     if broker.is_connected():
         summary = broker.get_account_summary()
         if summary.get("ok"):
@@ -430,10 +425,7 @@ def tick_wallet(n, broker_data):
             return (f"${eq:,.2f}",
                     f"Cash ${summary['cash']:,.2f}  ·  BP ${summary['buying_power']:,.2f}",
                     f"Broker: Alpaca {mode}")
-    _SIM_WALLET += random.uniform(-12, 28)
-    delta = _SIM_WALLET - 88420.0
-    sign = "+" if delta >= 0 else ""
-    return f"${_SIM_WALLET:,.2f}", f"{sign}${delta:,.2f}  (sim)", "Broker: offline"
+    return "—", "Connect Alpaca for live equity", "Broker: offline"
 
 
 @app.callback(
@@ -804,8 +796,8 @@ def auto_scan_and_trade(_, period):
     prevent_initial_call=True,
 )
 def clear_logs(_):
-    global _SIM_LOGS
-    _SIM_LOGS = []
+    global _AGENT_LOGS
+    _AGENT_LOGS = []
     _push_log("Logs cleared")
     return _tape_children()
 
