@@ -364,7 +364,7 @@ def connect_broker(n, key, secret, mode):
     Output("trending-list", "children"),
     Output("trade-tape", "children", allow_duplicate=True),
     Input("btn-trending", "n_clicks"),
-    prevent_initial_call=False,
+    prevent_initial_call="initial_duplicate",
 )
 def refresh_trending(n):
     try:
