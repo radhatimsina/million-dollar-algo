@@ -18,19 +18,62 @@ import feedparser
 
 from quant.social import fetch_stocktwits_trending
 
-# Common tickers to ignore when extracting from headlines
+# Non-ticker uppercase words that appear in financial news headlines
 _STOP = {
-    "A", "I", "THE", "AND", "FOR", "YOU", "CEO", "IPO", "ETF", "USD", "GDP",
-    "AI", "US", "USA", "UK", "EU", "CEO", "CFO", "CTO", "API", "EPS", "PE",
+    # Articles / conjunctions / prepositions
+    "A", "AN", "THE", "AND", "OR", "BUT", "NOR", "SO", "YET", "FOR", "AT",
+    "BY", "IN", "OF", "ON", "TO", "UP", "AS", "BE", "IS", "IT", "IF", "NO",
+    "DO", "GO", "MY", "WE", "HE", "SH", "ME", "US", "HIM", "HER", "ITS",
+    "OUR", "OUT", "OFF", "INTO", "ONTO", "OVER", "THAN", "THAT", "THEM",
+    "THEY", "THIS", "UPON", "WITH", "FROM", "BOTH", "BEEN", "HAVE", "WILL",
+    "WERE", "DOES", "ALSO", "EVEN", "JUST", "ONLY", "SUCH", "SOME", "MUCH",
+    "MANY", "MORE", "MOST", "LESS", "VERY", "EACH", "WHAT", "WHEN", "THEN",
+    "THAN", "WHOM", "ONCE", "ELSE", "EVER", "NEXT", "LAST", "COME", "CAME",
+    "SAYS", "SAID", "SHOW", "TAKE", "GAVE", "GIVE", "CALL", "FALL", "RISE",
+    "ROSE", "FELL", "MAKE", "MADE", "KEEP", "GETS", "GETS", "PUTS", "PULL",
+    "PUSH", "MOVE", "STAY", "PLAY", "PLAN", "FIND", "SEEK", "LOOK", "WORK",
+    "HELP", "NEED", "WANT", "HEAR", "SEEN", "KNEW", "KNOW", "HELD", "HOLD",
+    "LEAD", "DEAL", "PART", "TURN", "EARN", "LOST", "LOSS", "GAIN", "GROW",
+    "GREW", "JOIN", "BEAT", "MISS", "POST", "FILE", "SIGN", "OPEN", "SHUT",
+    # Common financial/news words (not tickers)
+    "AI", "US", "USA", "UK", "EU", "UN", "ECB", "FED", "IMF", "WTO",
+    "CEO", "CFO", "CTO", "COO", "EVP", "SVP", "VP",
+    "IPO", "ETF", "SPY", "USD", "EUR", "GBP", "YEN", "GDP", "CPI", "PPI",
+    "API", "EPS", "PE", "PEG", "EV", "EBITDA", "FCF", "ROI", "ROE",
     "ALL", "NEW", "TOP", "BIG", "LOW", "HIGH", "BUY", "SELL", "OUT", "NOW",
+    "OLD", "WAY", "DAY", "END", "SET", "CUT", "HIT", "RUN", "WIN", "PAY",
+    "PAID", "MADE", "BACK", "DOWN", "YEAR", "WEEK", "MONTH", "DAYS", "HOUR",
+    "TIME", "RATE", "RATE", "DEBT", "CASH", "COST", "FEES", "FUND", "BOND",
+    "BANK", "LOAN", "RISK", "DEAL", "FIRM", "UNIT", "DATA", "NEWS", "INFO",
+    "HOME", "LIFE", "FOOD", "DRUG", "CARE", "TECH", "CHIP", "COAL", "GOLD",
+    "OIL", "GAS", "COAL", "IRON", "STEEL", "WOOD", "LAND", "FARM",
+    "COURT", "STATE", "TRADE", "SHARE", "STOCK", "BOARD", "GROUP", "WORLD",
+    "PRICE", "VALUE", "MONEY", "POWER", "PLANT", "PLANT", "PLANT", "TRUST",
+    "TOTAL", "COULD", "WOULD", "ABOUT", "AFTER", "THEIR", "THERE", "WHERE",
+    "THESE", "THOSE", "WHICH", "WHILE", "MIGHT", "OUGHT", "SHALL", "AMONG",
+    "UNDER", "ABOVE", "BELOW", "LEGAL", "COURT", "CLAIM", "ORDER", "RULES",
+    "BASIS", "SOLID", "MAJOR", "MINOR", "CHIEF", "BOARD", "STAFF", "STAFF",
+    "GLOBAL", "MARKET", "SHARES", "GROWTH", "REPORT", "RECORD", "SECTOR",
+    "LAUNCH", "PROFIT", "INCOME", "BUDGET", "POLICY", "AGENCY", "ENERGY",
+    "OUTPUT", "EXPORT", "IMPORT", "SUPPLY", "DEMAND", "CREDIT", "ASSETS",
+    "INVEST", "RETURN", "FISCAL", "ANNUAL", "FOURTH", "THIRD", "SECOND",
+    "FIRST", "MULTI", "INTER", "ULTRA", "MEGA", "MICRO", "MACRO",
+    "SURVEY", "RATING", "REVIEW", "TARGET", "SOURCE", "LATEST",
+    "UPDATE", "CHANGE", "IMPACT", "ACCESS", "SAFETY", "HEALTH", "TAXES",
+    "SALES", "COSTS", "FUNDS", "BONDS", "LOANS", "BILLS", "NOTES",
+    "RATES", "GAINS", "DEALS", "UNITS", "PLANS", "WORKS", "TEAMS",
+    "SAYS", "SHOWS", "LEADS", "BEATS", "POSTS", "FILES", "SIGNS",
+    "MOVES", "FALLS", "RISES", "DROPS", "LIFTS", "CUTS", "HIKES",
+    "WARNS", "VOWS", "AIMS", "EYES", "SEES", "HITS", "WINS", "PAYS",
+    "NEAR", "AMID", "AHEAD", "AFTER", "UNTIL",
 }
 
-_TICKER_RE = re.compile(r"\b[A-Z]{1,5}\b")
+_TICKER_RE = re.compile(r"\b[A-Z]{2,5}\b")
 
 
 def _extract_tickers(text: str) -> List[str]:
     found = _TICKER_RE.findall(text.upper())
-    return [t for t in found if t not in _STOP and len(t) >= 2]
+    return [t for t in found if t not in _STOP]
 
 
 def fetch_wsb_trending(limit: int = 20) -> List[Dict[str, Any]]:
@@ -102,6 +145,8 @@ def fetch_news_tickers(limit_headlines: int = 40) -> List[Dict[str, Any]]:
 
     out = []
     for ticker, count in counter.most_common(25):
+        if count < 2:  # skip words that only appear once — likely not a real ticker
+            continue
         out.append({
             "ticker": ticker,
             "mentions": count,
@@ -173,7 +218,8 @@ def fetch_news_headlines(limit: int = 25) -> List[Dict[str, Any]]:
                 seen.add(title)
                 link = entry.get("link", "")
                 summary = entry.get("summary") or entry.get("description") or ""
-                tickers = list(dict.fromkeys(_extract_tickers(f"{title} {summary}")))[:6]
+                # Only keep tickers mentioned in the title itself (more reliable)
+                tickers = list(dict.fromkeys(_extract_tickers(title)))[:4]
                 articles.append({
                     "title": title,
                     "link": link,
