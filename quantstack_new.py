@@ -51,6 +51,13 @@ _av_key: str = ""
 
 _PERIOD_DAYS = {"1d":1,"1wk":7,"1mo":30,"3mo":90,"6mo":180,"1y":365,"2y":730,"5y":1825}
 
+# Trade-style presets for autonomous agent
+_TRADE_STYLES = {
+    "day":   {"label":"Day Trade",  "period":"1wk", "hdays":1,  "rratio":1.5, "scan_interval":5},
+    "swing": {"label":"Short Term", "period":"3mo", "hdays":10, "rratio":2.0, "scan_interval":15},
+    "long":  {"label":"Long Term",  "period":"1y",  "hdays":30, "rratio":3.0, "scan_interval":60},
+}
+
 
 def _get_bars_alphavantage(ticker: str, period: str) -> "pd.DataFrame":
     """Fetch daily OHLCV from Alpha Vantage (free tier, 25 req/day)."""
@@ -1657,6 +1664,7 @@ app.layout = html.Div([
     dcc.Store(id="av-creds-store",       data={"key":""},                          storage_type="local"),
     dcc.Store(id="scan-results-store",   data=None,                               storage_type="session"),
     dcc.Store(id="autotrade-store",      data={"enabled":False,"qty":1,"max_trades":3,"mode":"buy_sell",
+                                               "trade_style":"swing",
                                                "scan_interval":15,"discover_mode":"momentum","discover_max":10,
                                                "max_alloc_pct":10,"max_positions":5,"use_sl":True,"use_tp":True},
                                                                                   storage_type="local"),
@@ -1830,6 +1838,15 @@ app.layout = html.Div([
                                        "borderRadius":"var(--r2)","cursor":"pointer",
                                        "background":"var(--surface-2)","color":"var(--muted)",
                                        "letterSpacing":".06em"}),
+                ], className="qs-field-block"),
+                html.Div([
+                    html.Span("Trade Style", className="qs-label"),
+                    dcc.Dropdown(id="autotrade-trade-style",
+                        options=[{"label":"Day Trade",  "value":"day"},
+                                 {"label":"Short Term", "value":"swing"},
+                                 {"label":"Long Term",  "value":"long"}],
+                        value="swing", clearable=False,
+                        style={"fontFamily":"var(--mono)","fontSize":11}),
                 ], className="qs-field-block"),
                 html.Div([
                     html.Span("Shares/Signal", className="qs-label"),
@@ -2796,7 +2813,11 @@ def render_agent_bar(_, agent, at):
 
     state = agent.get("state", "idle")
     dot   = "scanning" if state == "scanning" else ("waiting" if not ms["is_open"] else "open")
-    pills = []
+    style_key   = at.get("trade_style", "swing")
+    style_label = _TRADE_STYLES.get(style_key, _TRADE_STYLES["swing"])["label"]
+    style_color = {"day":"#f59e0b","swing":"#818cf8","long":"#22c55e"}.get(style_key,"#818cf8")
+    pills = [html.Span(["● ", style_label], className="qs-agent-pill",
+                       style={"color": style_color, "fontWeight": 600})]
     if agent.get("label"):
         pills.append(html.Span(agent["label"], className="qs-agent-pill"))
     if agent.get("last_found"):
@@ -2898,12 +2919,14 @@ def auto_scan(n, at_store, creds, agent):
     if not at_store.get("enabled"):
         raise dash.exceptions.PreventUpdate
 
-    dmode   = at_store.get("discover_mode", "momentum")
-    dmax    = int(at_store.get("discover_max", 10))
-    period  = "1y"
-    hdays   = 10
-    ptype   = "long"
-    rratio  = 2.0
+    dmode     = at_store.get("discover_mode", "momentum")
+    dmax      = int(at_store.get("discover_max", 10))
+    style_key = at_store.get("trade_style", "swing")
+    _st       = _TRADE_STYLES.get(style_key, _TRADE_STYLES["swing"])
+    period    = _st["period"]
+    hdays     = _st["hdays"]
+    rratio    = _st["rratio"]
+    ptype     = "long"
     cycle   = agent.get("cycle", 0) + 1
     ts      = _dt.datetime.utcnow().strftime("%H:%M UTC")
 
@@ -3093,17 +3116,27 @@ def toggle_autotrade(n, store):
 
 @app.callback(
     Output("autotrade-store", "data", allow_duplicate=True),
-    [Input("autotrade-qty",  "value"),
-     Input("autotrade-max",  "value"),
-     Input("autotrade-mode", "value")],
+    [Input("autotrade-qty",          "value"),
+     Input("autotrade-max",          "value"),
+     Input("autotrade-mode",         "value"),
+     Input("autotrade-trade-style",  "value")],
     State("autotrade-store", "data"),
     prevent_initial_call=True,
 )
-def save_autotrade_settings(qty, max_t, mode, store):
-    store = store or {"enabled": False, "qty": 1, "max_trades": 3, "mode": "buy_sell"}
-    if qty:  store["qty"]        = int(qty)
+def save_autotrade_settings(qty, max_t, mode, style, store):
+    store = store or {"enabled": False, "qty": 1, "max_trades": 3, "mode": "buy_sell",
+                      "trade_style": "swing"}
+    if qty:   store["qty"]        = int(qty)
     if max_t: store["max_trades"] = int(max_t)
     if mode:  store["mode"]       = mode
+    if style:
+        store["trade_style"] = style
+        # auto-update scan interval from preset when style changes
+        triggered = (callback_context.triggered or [{}])[0].get("prop_id", "")
+        if "trade-style" in triggered:
+            preset = _TRADE_STYLES.get(style, {})
+            if preset:
+                store["scan_interval"] = preset["scan_interval"]
     return store
 
 
